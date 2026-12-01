@@ -69,9 +69,12 @@ async function diagnose(incident) {
   if (llm.isConfigured()) {
     try {
       const context = ragHits.map((h) => `- ${h.content}`).join('\n') || '- (no similar incidents)'
+      const systemPrompt = ragHits.length
+        ? 'You are an SRE assistant. Ground your diagnosis in the retrieved "Similar past incidents (RAG)" context together with the rules baseline and incident signals. Answer with exactly two sentences: (1) the probable root cause citing relevant RAG context where applicable, and (2) one concrete next action. Do not invent historical incidents or fixes not present in the supplied RAG context. No preamble.'
+        : 'You are an SRE assistant. No similar past incidents were retrieved from RAG, so base your answer strictly on the rules baseline and incident signals without fabricating past fixes. Answer with exactly two sentences: (1) a probable root cause and (2) one concrete next action. No preamble.'
       const text = await llm.chat(
-        'You are an SRE assistant. Answer with exactly two sentences: a probable root cause and one next action. No preamble.',
-        `Incident: ${incident.title}\nType: ${incident.type}\nSignals: ${incident.probable_cause || 'n/a'}\nSimilar past incidents (RAG):\n${context}`
+        systemPrompt,
+        `Incident: ${incident.title}\nType: ${incident.type}\nRules baseline: ${rule.summary}\nSignals: ${incident.probable_cause || 'n/a'}\nSimilar past incidents (RAG):\n${context}`
       )
       if (text) {
         summary = text.trim()

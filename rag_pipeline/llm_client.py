@@ -1,11 +1,31 @@
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
 from groq import Groq
 from pydantic import BaseModel, ConfigDict, Field
+
+
+DEFAULT_GROQ_TIMEOUT_SECONDS = 7.0
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s#]*")
+
+
+def _groq_timeout_seconds() -> float:
+    raw = os.getenv("GROQ_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return DEFAULT_GROQ_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_GROQ_TIMEOUT_SECONDS
+    return min(30.0, max(1.0, parsed))
+
+
+def _sanitize_summary(text: Any) -> str:
+    return _URL_QUERY_RE.sub(r"\1?[redacted]", str(text or ""))
 
 
 # Central env first: the Express app keeps its config in server/.env
@@ -42,7 +62,7 @@ def generate_fix_proposal(
     change: dict[str, Any],
     retrieved_fixes: list[dict[str, Any]],
 ) -> FixProposal:
-    """Ask Groq's Qwen model to suggest a fix using retrieved examples."""
+    """Ask the configured Groq model to suggest a fix using retrieved examples."""
 
     if not retrieved_fixes:
         return FixProposal(
@@ -51,8 +71,8 @@ def generate_fix_proposal(
             mappings=[],
         )
 
-    api_key = os.getenv("GROQ_API_KEY")
-    model = os.getenv("GROQ_MODEL")
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    model = os.getenv("GROQ_MODEL", "").strip()
 
     if not api_key:
         raise RuntimeError("GROQ_API_KEY is missing from the .env file.")
@@ -60,11 +80,15 @@ def generate_fix_proposal(
     if not model:
         raise RuntimeError("GROQ_MODEL is missing from the .env file.")
 
-    client = Groq(api_key=api_key)
+    client = Groq(api_key=api_key, timeout=_groq_timeout_seconds())
 
-    # Include only information needed by the model.
+    # Include only information needed by the model, redacting any URL query strings.
     change_for_model = {
-        key: change[key]
+        key: (
+            _sanitize_summary(change[key])
+            if key == "diff_summary"
+            else change[key]
+        )
         for key in (
             "change_id",
             "provider",
@@ -91,8 +115,14 @@ def generate_fix_proposal(
     }
 
     system_prompt = """
-You help developers review API JSON schema drift and propose data mappings.
+You help developers review API JSON schema drift and propose data mappings
+using ONLY the supplied schemas and the retrieved RAG historical fixes.
 Do not apply fixes or write code.
+
+Schema formats:
+- Schemas may use {"fields": {"field_name": "type"}} or JSON Schema
+  {"type": "object", "properties": {"field_name": {"type": "string"}}}.
+- In both formats, refer to top-level fields using JSONPath like $.field_name.
 
 Mapping direction:
 - source_path is a path in the observed schema.
@@ -103,13 +133,13 @@ Use only these operations:
 - path_remap
 - parse_number_if_valid
 
-Only suggest a mapping when the supplied schemas and retrieved examples
-provide enough evidence. If they do not, return status
-"insufficient_evidence" and an empty mappings array.
+Only suggest a mapping when BOTH the supplied schemas and the retrieved RAG
+examples in retrieved_historical_fixes provide clear evidence. If they do not,
+return status "insufficient_evidence" and an empty mappings array.
 
 Every mapping must cite one or more exact retrieved example IDs in
-evidence_ids. Do not invent evidence IDs. Return only a JSON object with
-this shape:
+evidence_ids, and its rationale must explain how the cited RAG fix supports the
+mapping. Do not invent evidence IDs. Return only a JSON object with this shape:
 {
   "status": "suggested" or "insufficient_evidence",
   "summary": "short explanation",
@@ -119,7 +149,7 @@ this shape:
       "target_path": "$.expected_field",
       "operation": "rename",
       "evidence_ids": ["retrieved-fix-id"],
-      "rationale": "short explanation"
+      "rationale": "short explanation grounded in cited RAG fix"
     }
   ]
 }

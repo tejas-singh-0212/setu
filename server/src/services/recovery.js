@@ -52,6 +52,12 @@ async function addEvent(incidentId, kind, actor, payload) {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TIMEOUT_BOUNDS = [1000, 30000]
 const RETRY_BOUNDS = [0, 5]
+const MAPPING_OPS = new Set(['rename', 'path_remap', 'parse_number_if_valid'])
+const RAG_CHANGE_TYPE = {
+  renamed: 'field_renamed',
+  type_changed: 'type_changed',
+  removed: 'field_moved_or_nested',
+}
 
 async function assertUnderHourlyLimit(db, userId) {
   const maxPerHour = Number((await settingsSvc.getSetting('maxRecoveryPerHour', userId)) ?? 3)
@@ -89,6 +95,35 @@ async function sanitizePayload(kind, payload, monitorId) {
     }
     const v = await query(`SELECT id FROM schemaversion WHERE id = $1 AND monitor_id = $2`, [payload.versionId, monitorId])
     if (!v.rows.length) throw new RecoveryError('Schema version not found', 404)
+  }
+  if (payload.mappings !== undefined) {
+    if (!Array.isArray(payload.mappings) || payload.mappings.length > 50) {
+      throw new RecoveryError('mappings must be an array of at most 50 items')
+    }
+    body.mappings = payload.mappings.map((m) => {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) {
+        throw new RecoveryError('Each mapping must be an object')
+      }
+      const sourcePath = typeof m.source_path === 'string' ? m.source_path.trim() : ''
+      const targetPath = typeof m.target_path === 'string' ? m.target_path.trim() : ''
+      const operation = typeof m.operation === 'string' ? m.operation.trim() : ''
+      if (!sourcePath || !targetPath || !MAPPING_OPS.has(operation)) {
+        throw new RecoveryError('Invalid mapping entry')
+      }
+      return {
+        source_path: sourcePath.slice(0, 300),
+        target_path: targetPath.slice(0, 300),
+        operation,
+      }
+    })
+  }
+  if (payload.evidenceIds !== undefined) {
+    if (!Array.isArray(payload.evidenceIds) || payload.evidenceIds.length > 20) {
+      throw new RecoveryError('evidenceIds must be an array of at most 20 items')
+    }
+    body.evidenceIds = payload.evidenceIds
+      .filter((x) => typeof x === 'string' && x.trim())
+      .map((x) => x.trim().slice(0, 200))
   }
   return body
 }
@@ -229,6 +264,23 @@ async function approve(id, actor) {
              AND status = 'pending'`,
           [targetRow.id, actor || 'user']
         )
+        if (action.kind === 'transform' && Array.isArray(payload.mappings) && payload.mappings.length) {
+          const ce = await client.query(
+            `SELECT id FROM changeevent WHERE new_schema_id = $1 OR old_schema_id = $1
+             ORDER BY detected_at DESC LIMIT 1`,
+            [targetRow.id]
+          )
+          if (ce.rows[0]) {
+            const fixSummary = payload.mappings
+              .map((m) => `${m.operation}: ${m.source_path} -> ${m.target_path}`)
+              .join('; ')
+            await client.query(
+              `INSERT INTO mappingfix (change_id, fix_code, proposed_by, approved_by, approved_at, status)
+               VALUES ($1, $2, $3, $4, NOW(), 'approved')`,
+              [ce.rows[0].id, fixSummary, action.proposed_by || 'rag', actor || 'user']
+            )
+          }
+        }
       }
     }
 
@@ -328,17 +380,54 @@ async function verify(id, actor) {
   if (postCheckOk) {
     try {
       const rag = require('./rag')
-      let monitorName = 'monitor'
+      let monitorRow = null
       if (monitorId) {
-        const m = await query(`SELECT name FROM monitor WHERE id = $1`, [monitorId])
-        monitorName = m.rows[0]?.name || monitorName
+        const m = await query(`SELECT name, url FROM monitor WHERE id = $1`, [monitorId])
+        monitorRow = m.rows[0] || null
       }
+      const monitorName = monitorRow?.name || 'monitor'
       await rag.index(
         'incident_fix',
         action.incident_id,
         `Verified ${action.kind} recovery on ${monitorName} (post-check passed): ${JSON.stringify(payload).slice(0, 300)}`,
         actor // scoped to this user — never retrievable by other accounts
       )
+
+      if (action.kind === 'transform' && Array.isArray(payload.mappings) && payload.mappings.length && monitorId) {
+        const ragPipeline = require('./ragPipeline')
+        let host = 'unknown'
+        try {
+          if (monitorRow?.url) host = new URL(monitorRow.url).hostname.toLowerCase()
+        } catch { /* keep fallback host */ }
+        const ceRes = await query(
+          `SELECT ce.change_type, old_v.schema_json AS expected_schema, new_v.schema_json AS observed_schema
+           FROM changeevent ce
+           JOIN schemaversion old_v ON old_v.id = ce.old_schema_id
+           JOIN schemaversion new_v ON new_v.id = ce.new_schema_id
+           WHERE ce.monitor_id = $1
+           ORDER BY ce.detected_at DESC LIMIT 1`,
+          [monitorId]
+        )
+        const incRes = action.incident_id
+          ? await query(`SELECT title, probable_cause FROM incident WHERE id = $1`, [action.incident_id])
+          : { rows: [] }
+        if (ceRes.rows[0]) {
+          const ce = ceRes.rows[0]
+          const inc = incRes.rows[0] || {}
+          await ragPipeline.indexFix(
+            {
+              fixId: `verified-fix-${action.id}`,
+              provider: host,
+              changeType: RAG_CHANGE_TYPE[ce.change_type] || 'field_renamed',
+              diffSummary: `${inc.title || monitorName}${inc.probable_cause ? `. ${inc.probable_cause}` : ''}`,
+              expectedSchema: ce.expected_schema || {},
+              observedSchema: ce.observed_schema || {},
+              mappings: payload.mappings,
+            },
+            actor
+          )
+        }
+      }
     } catch (e) {
       console.error('RAG index of verified fix failed (non-fatal):', e.message)
     }
