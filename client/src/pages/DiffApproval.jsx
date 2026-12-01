@@ -87,6 +87,7 @@ function ragSuggestions(drift) {
       kind: 'transform',
       payload: detectedId ? { versionId: detectedId, mappings: s.mappings, evidenceIds: s.retrieved_fix_ids } : {},
       rag: true,
+      synthetic: Boolean(s.contains_synthetic_evidence),
       evidenceCount: s.retrieved_fix_ids?.length || 0,
     },
   ]
@@ -354,7 +355,9 @@ export default function DiffApproval() {
                   <span className="block text-xs text-slate-500 mt-1 font-mono">{s.detail}</span>
                   {s.rag ? (
                     <span className="inline-block mt-2 pill-neutral">
-                      RAG · {s.evidenceCount} retrieved fix{s.evidenceCount === 1 ? '' : 'es'} · requires approval
+                      {s.synthetic
+                        ? `Synthetic demo fixture · ${s.evidenceCount} retrieved · requires approval`
+                        : `RAG · ${s.evidenceCount} verified fix${s.evidenceCount === 1 ? '' : 'es'} · requires approval`}
                     </span>
                   ) : (
                     <span className="inline-block mt-2 pill-neutral">Dry-run first · post-check enabled</span>

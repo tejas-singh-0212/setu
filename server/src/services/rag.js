@@ -6,9 +6,14 @@ const crypto = require('crypto')
 const { query } = require('../lib/db')
 
 const DIM = 384
+let warnedHashFallback = false
 
 // ---------- deterministic local embedding (fallback) ----------
 function hashEmbed(text) {
+  if (!warnedHashFallback) {
+    warnedHashFallback = true
+    console.warn('RAG: provider 384-dim embeddings unavailable — falling back to deterministic hashEmbed.')
+  }
   const out = new Array(DIM).fill(0)
   const seed = crypto.createHash('sha256').update(String(text || '')).digest()
   // Expand the 32-byte digest into DIM values with a simple counter-mode hash
@@ -25,18 +30,20 @@ function hashEmbed(text) {
 }
 
 async function providerEmbed(text) {
-  const base = process.env.LLM_API_URL
-  if (!base || !process.env.LLM_API_KEY) return null
+  const base = process.env.EMBED_API_URL || process.env.LLM_API_URL
+  const key = process.env.EMBED_API_KEY || process.env.LLM_API_KEY
+  if (!base || !key) return null
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 8000)
+    const model = process.env.EMBED_MODEL || 'text-embedding-3-small'
     const res = await fetch(`${base.replace(/\/$/, '')}/embeddings`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.LLM_API_KEY}`,
+        Authorization: `Bearer ${key}`,
       },
-      body: JSON.stringify({ model: process.env.EMBED_MODEL || 'text-embedding-3-small', input: text }),
+      body: JSON.stringify({ model, input: text, dimensions: DIM }),
       signal: controller.signal,
     })
     clearTimeout(timer)

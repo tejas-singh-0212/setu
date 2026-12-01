@@ -1,10 +1,14 @@
 import json
+import os
 from pathlib import Path
+from typing import Iterable
 
 import chromadb
 from chromadb.utils.embedding_functions import (
     SentenceTransformerEmbeddingFunction,
 )
+
+from retrieve_fixes import normalize_schema_fields
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -15,27 +19,33 @@ CHROMA_DIR = BASE_DIR / "chroma_db"
 COLLECTION_NAME = "setu_approved_fixes"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
+VERIFIED_ORIGIN = "verified_production"
+SYNTHETIC_ORIGIN = "synthetic_generated"
+
 
 def build_document(record: dict) -> str:
-    """Turn a synthetic fix into searchable text."""
+    """Turn a fix record into searchable text using canonical field shapes."""
+    expected_fields = normalize_schema_fields(record.get("expected_schema", {}))
+    observed_fields = normalize_schema_fields(record.get("observed_schema", {}))
+    expected_text = json.dumps(
+        expected_fields or record.get("expected_schema", {}),
+        indent=2,
+        sort_keys=True,
+    )
+    observed_text = json.dumps(
+        observed_fields or record.get("observed_schema", {}),
+        indent=2,
+        sort_keys=True,
+    )
+
     return "\n".join(
         [
             f"Record ID: {record['id']}",
             f"Provider: {record.get('provider', 'unknown')}",
             f"Change type: {record.get('change_type', 'unknown')}",
             f"Change summary: {record.get('diff_summary', '')}",
-            "Expected schema:\n"
-            + json.dumps(
-                record.get("expected_schema", {}),
-                indent=2,
-                sort_keys=True,
-            ),
-            "Observed schema:\n"
-            + json.dumps(
-                record.get("observed_schema", {}),
-                indent=2,
-                sort_keys=True,
-            ),
+            f"Expected fields:\n{expected_text}",
+            f"Observed fields:\n{observed_text}",
             "Mapping:\n"
             + json.dumps(
                 record["mapping"],
@@ -46,22 +56,16 @@ def build_document(record: dict) -> str:
     )
 
 
-def load_and_validate_records() -> list[dict]:
-    """Load and validate the synthetic records file."""
-    if not DATA_FILE.exists():
-        raise FileNotFoundError(f"Could not find records file: {DATA_FILE}")
-
-    try:
-        with DATA_FILE.open("r", encoding="utf-8") as file:
-            records = json.load(file)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            f"{DATA_FILE.name} is not valid JSON: {error}"
-        ) from error
-
+def validate_records(
+    records: object,
+    allowed_origins: Iterable[str] = (SYNTHETIC_ORIGIN,),
+    source_name: str = DATA_FILE.name,
+) -> list[dict]:
+    """Validate fix records before indexing into ChromaDB."""
+    allowed = tuple(allowed_origins)
     if not isinstance(records, list) or not records:
         raise ValueError(
-            f"{DATA_FILE.name} must contain a non-empty JSON list."
+            f"{source_name} must contain a non-empty JSON list."
         )
 
     seen_ids = set()
@@ -83,10 +87,9 @@ def load_and_validate_records() -> list[dict]:
             raise ValueError(f"Duplicate record ID found: {record_id}")
         seen_ids.add(record_id)
 
-        if record.get("record_origin") != "synthetic_generated":
+        if record.get("record_origin") not in allowed:
             raise ValueError(
-                f"Record {record_id} must have "
-                "record_origin='synthetic_generated'."
+                f"Record {record_id} must have record_origin in {allowed}."
             )
 
         if record.get("status") != "approved":
@@ -135,7 +138,47 @@ def load_and_validate_records() -> list[dict]:
     return records
 
 
+def load_and_validate_records() -> list[dict]:
+    """Load and validate the synthetic records file."""
+    if not DATA_FILE.exists():
+        raise FileNotFoundError(f"Could not find records file: {DATA_FILE}")
+
+    try:
+        with DATA_FILE.open("r", encoding="utf-8") as file:
+            records = json.load(file)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"{DATA_FILE.name} is not valid JSON: {error}"
+        ) from error
+
+    return validate_records(
+        records,
+        allowed_origins=(SYNTHETIC_ORIGIN,),
+        source_name=DATA_FILE.name,
+    )
+
+
+def build_metadata(record: dict) -> dict[str, str]:
+    return {
+        "user_id": record["user_id"],
+        "provider": str(record.get("provider", "unknown")),
+        "change_type": str(record.get("change_type", "unknown")),
+        "status": record["status"],
+        "outcome": record["outcome"],
+        "record_origin": record["record_origin"],
+        "mapping_json": json.dumps(
+            record["mapping"],
+            separators=(",", ":"),
+        ),
+    }
+
+
 def main() -> None:
+    if os.getenv("NODE_ENV", "").strip().lower() == "production":
+        raise RuntimeError(
+            "Refusing to index synthetic fixtures when NODE_ENV=production."
+        )
+
     records = load_and_validate_records()
 
     embedding_function = SentenceTransformerEmbeddingFunction(
@@ -155,21 +198,7 @@ def main() -> None:
     collection.upsert(
         ids=[record["id"] for record in records],
         documents=[build_document(record) for record in records],
-        metadatas=[
-            {
-                "user_id": record["user_id"],
-                "provider": str(record.get("provider", "unknown")),
-                "change_type": str(record.get("change_type", "unknown")),
-                "status": record["status"],
-                "outcome": record["outcome"],
-                "record_origin": record["record_origin"],
-                "mapping_json": json.dumps(
-                    record["mapping"],
-                    separators=(",", ":"),
-                ),
-            }
-            for record in records
-        ],
+        metadatas=[build_metadata(record) for record in records],
     )
 
     print(f"Indexed {len(records)} synthetic fixes.")

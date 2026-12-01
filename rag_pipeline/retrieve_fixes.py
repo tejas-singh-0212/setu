@@ -15,6 +15,9 @@ CHROMA_DIR = BASE_DIR / "chroma_db"
 COLLECTION_NAME = "setu_approved_fixes"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
+VERIFIED_ORIGIN = "verified_production"
+SYNTHETIC_ORIGIN = "synthetic_generated"
+
 
 def open_collection():
     """Open the local ChromaDB collection created by index_fixes.py."""
@@ -30,6 +33,34 @@ def open_collection():
     )
 
 
+def normalize_schema_fields(schema: Any) -> Dict[str, str]:
+    """Extract a canonical {field_name: type} map from Setu or JSON Schema objects."""
+    if not isinstance(schema, dict):
+        return {}
+
+    fields = schema.get("fields")
+    if isinstance(fields, dict):
+        return {
+            str(key): str(value)
+            for key, value in sorted(fields.items())
+        }
+    if isinstance(fields, list):
+        return {str(name): "any" for name in sorted(fields, key=str)}
+
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        normalized: Dict[str, str] = {}
+        for key, value in sorted(properties.items()):
+            if isinstance(value, dict):
+                field_type = value.get("type", "any")
+            else:
+                field_type = "any"
+            normalized[str(key)] = str(field_type)
+        return normalized
+
+    return {}
+
+
 def make_query_text(change: Dict[str, Any]) -> str:
     """Build searchable text from a detected schema change."""
     parts = [
@@ -39,14 +70,22 @@ def make_query_text(change: Dict[str, Any]) -> str:
     ]
 
     for label, key in (
-        ("Expected schema", "expected_schema"),
-        ("Observed schema", "observed_schema"),
+        ("Expected", "expected_schema"),
+        ("Observed", "observed_schema"),
     ):
-        if change.get(key) is not None:
-            parts.append(
-                f"{label}:\n"
-                + json.dumps(change[key], sort_keys=True)
-            )
+        schema = change.get(key)
+        if schema is not None:
+            fields = normalize_schema_fields(schema)
+            if fields:
+                parts.append(
+                    f"{label} fields:\n"
+                    + json.dumps(fields, sort_keys=True)
+                )
+            else:
+                parts.append(
+                    f"{label} schema:\n"
+                    + json.dumps(schema, sort_keys=True)
+                )
 
     return "\n".join(parts)
 
@@ -56,8 +95,13 @@ def retrieve_fixes(
     change: Dict[str, Any],
     user_id: str,
     top_k: int = 3,
+    include_synthetic: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Retrieve eligible synthetic fixes belonging to this user."""
+    """Retrieve eligible fixes belonging to this user.
+
+    By default only ``verified_production`` records are eligible so synthetic
+    test fixtures can never be treated as real historical fixes.
+    """
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("user_id is required")
 
@@ -68,11 +112,22 @@ def retrieve_fixes(
     if collection_size == 0:
         return []
 
+    allowed_origins = (
+        [VERIFIED_ORIGIN, SYNTHETIC_ORIGIN]
+        if include_synthetic
+        else [VERIFIED_ORIGIN]
+    )
+    origin_filter: Dict[str, Any] = (
+        {"record_origin": {"$in": allowed_origins}}
+        if include_synthetic
+        else {"record_origin": VERIFIED_ORIGIN}
+    )
+
     filters = [
         {"user_id": user_id.strip()},
         {"status": "approved"},
         {"outcome": "verified"},
-        {"record_origin": "synthetic_generated"},
+        origin_filter,
     ]
 
     # Restrict retrieval to the provider when one is supplied.
@@ -96,6 +151,8 @@ def retrieve_fixes(
 
     for index, record_id in enumerate(ids):
         metadata = metadatas[index] or {}
+        if metadata.get("record_origin") not in allowed_origins:
+            continue
 
         try:
             mapping = json.loads(metadata.get("mapping_json", "[]"))

@@ -6,6 +6,7 @@ const { query } = require('../lib/db')
 const diagnosisSvc = require('../services/diagnosis')
 const recoverySvc = require('../services/recovery')
 const ragPipeline = require('../services/ragPipeline')
+const settingsSvc = require('../services/settings')
 
 // ChangeEvent.change_type → the pipeline's change_type vocabulary
 // (dataset values: field_renamed | field_moved_or_nested | type_changed).
@@ -13,6 +14,14 @@ const RAG_CHANGE_TYPE = {
   renamed: 'field_renamed',
   type_changed: 'type_changed',
   removed: 'field_moved_or_nested',
+}
+
+function providerHost(rawUrl) {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase()
+  } catch {
+    return null
+  }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -108,16 +117,40 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     // Drift context: change event + both schema versions + mapping fixes
     let drift = null
     if (incident.type === 'drift') {
-      const change = await query(
-        `SELECT * FROM changeevent WHERE monitor_id = $1 ORDER BY detected_at DESC LIMIT 1`,
-        [incident.monitor_id]
-      )
+      const detectedEvent = events.rows.find((e) => e.kind === 'detected' && e.payload?.changeId)
+      const linkedChangeId =
+        typeof detectedEvent?.payload?.changeId === 'string' && UUID.test(detectedEvent.payload.changeId)
+          ? detectedEvent.payload.changeId
+          : null
+
+      let change = linkedChangeId
+        ? await query(`SELECT * FROM changeevent WHERE id = $1 AND monitor_id = $2`, [
+            linkedChangeId,
+            incident.monitor_id,
+          ])
+        : { rows: [] }
+
+      if (!change.rows.length) {
+        change = await query(
+          `SELECT * FROM changeevent WHERE monitor_id = $1 AND detected_at <= $2::timestamp + INTERVAL '5 minutes'
+           ORDER BY detected_at DESC LIMIT 1`,
+          [incident.monitor_id, incident.opened_at]
+        )
+      }
+      if (!change.rows.length) {
+        change = await query(
+          `SELECT * FROM changeevent WHERE monitor_id = $1 ORDER BY detected_at DESC LIMIT 1`,
+          [incident.monitor_id]
+        )
+      }
+
       if (change.rows.length) {
         const ce = change.rows[0]
-        const [oldV, newV, fixes] = await Promise.all([
+        const [oldV, newV, fixes, ragEnabledSetting] = await Promise.all([
           query(`SELECT * FROM schemaversion WHERE id = $1`, [ce.old_schema_id]),
           query(`SELECT * FROM schemaversion WHERE id = $1`, [ce.new_schema_id]),
           query(`SELECT * FROM mappingfix WHERE change_id = $1`, [ce.id]),
+          settingsSvc.getSetting('ragEnabled', req.session.userId),
         ])
         drift = {
           change: {
@@ -131,19 +164,53 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           mappingFixes: fixes.rows,
         }
 
-        // RAG pipeline suggestion (FastAPI + Chroma + Groq). Non-fatal: when
-        // the service is down the field is null and the client falls back to
-        // its built-in suggestions.
-        drift.suggestion = await ragPipeline.suggestFix(
-          {
-            changeId: ce.id,
-            changeType: RAG_CHANGE_TYPE[ce.change_type] || 'field_renamed',
-            diffSummary: `${incident.title}${incident.probable_cause ? `. ${incident.probable_cause}` : ''}`,
-            expectedSchema: (oldV.rows[0] && oldV.rows[0].schema_json) || {},
-            observedSchema: (newV.rows[0] && newV.rows[0].schema_json) || {},
-          },
-          req.session.userId
-        )
+        // RAG pipeline suggestion (FastAPI + Chroma + Groq). Respects Setting.ragEnabled,
+        // reuses cached suggestions stored on Incident.diagnosis.ragSuggestion, and avoids
+        // triggering new LLM calls for already-closed incidents.
+        const ragEnabled = ragEnabledSetting !== false
+        const useSynthetic =
+          process.env.NODE_ENV !== 'production' && process.env.RAG_ALLOW_SYNTHETIC_FIXTURES === 'true'
+        const cached = incident.diagnosis?.ragSuggestion
+        const cacheHit =
+          cached &&
+          cached.changeId === ce.id &&
+          Boolean(cached.synthetic) === useSynthetic &&
+          cached.suggestion
+
+        if (!ragEnabled) {
+          drift.suggestion = null
+        } else if (cacheHit) {
+          drift.suggestion = cached.suggestion
+        } else if (['resolved', 'failed'].includes(incident.status)) {
+          drift.suggestion = null
+        } else {
+          const suggestion = await ragPipeline.suggestFix(
+            {
+              changeId: ce.id,
+              provider: useSynthetic ? null : providerHost(incident.monitor_url),
+              changeType: RAG_CHANGE_TYPE[ce.change_type] || 'field_renamed',
+              diffSummary: `${incident.title}${incident.probable_cause ? `. ${incident.probable_cause}` : ''}`,
+              expectedSchema: (oldV.rows[0] && oldV.rows[0].schema_json) || {},
+              observedSchema: (newV.rows[0] && newV.rows[0].schema_json) || {},
+            },
+            req.session.userId
+          )
+          drift.suggestion = suggestion
+          if (suggestion) {
+            const cachePayload = {
+              changeId: ce.id,
+              synthetic: useSynthetic,
+              cachedAt: new Date().toISOString(),
+              suggestion,
+            }
+            await query(
+              `UPDATE incident
+               SET diagnosis = jsonb_set(COALESCE(diagnosis, '{}'::jsonb), '{ragSuggestion}', $2::jsonb, true)
+               WHERE id = $1`,
+              [incident.id, JSON.stringify(cachePayload)]
+            ).catch((err) => console.error('Failed to cache RAG suggestion:', err.message))
+          }
+        }
       }
     }
 
