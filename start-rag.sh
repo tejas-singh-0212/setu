@@ -15,4 +15,11 @@ fi
 
 # Bound to loopback: only the local Express server should reach this service.
 # Override with RAG_HOST only when you also set RAG_SERVICE_TOKEN.
+#
+# Dev defaults (never applied when NODE_ENV=production):
+#   RAG_ALLOW_INSECURE_LOCAL     – run without a token on a loopback bind
+#   RAG_ALLOW_SYNTHETIC_FIXTURES – let retrieval use the shipped demo fixtures
+export RAG_ALLOW_INSECURE_LOCAL="${RAG_ALLOW_INSECURE_LOCAL:-true}"
+export RAG_ALLOW_SYNTHETIC_FIXTURES="${RAG_ALLOW_SYNTHETIC_FIXTURES:-true}"
+
 exec uvicorn api:app --host "${RAG_HOST:-127.0.0.1}" --port "${RAG_PORT:-8000}"

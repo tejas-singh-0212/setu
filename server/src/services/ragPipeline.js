@@ -23,8 +23,13 @@ function internalHeaders(userId) {
   }
 }
 
+// Synthetic fixtures are dev/demo data. Mirrors rag_pipeline/api.py:
+// never in production, ON by default in dev, RAG_ALLOW_SYNTHETIC_FIXTURES=false opts out.
 function allowSyntheticFixtures() {
-  return process.env.NODE_ENV !== 'production' && process.env.RAG_ALLOW_SYNTHETIC_FIXTURES === 'true'
+  if (process.env.NODE_ENV === 'production') return false
+  const flag = String(process.env.RAG_ALLOW_SYNTHETIC_FIXTURES || '').trim().toLowerCase()
+  if (['false', '0', 'no'].includes(flag)) return false
+  return true
 }
 
 // change: { changeId, provider, changeType, diffSummary, expectedSchema, observedSchema }
@@ -59,8 +64,16 @@ async function suggestFix(change, userId, timeoutMs = 10000) {
 }
 
 // Index a verified drift fix into the RAG pipeline (non-fatal on failure).
+// `authorized` must be true only after the caller has proven the fix belongs to
+// `userId` (the recovery action's owner) — see services/recovery.verify(). This
+// endpoint writes rows that later feed *this user's* suggestions, so it must
+// never be reachable for a fix the user does not own.
 async function indexFix(fix, userId, timeoutMs = 4000) {
   if (!userId || !fix || !Array.isArray(fix.mappings) || !fix.mappings.length) return null
+  if (fix.authorized !== true) {
+    console.warn('RAG indexFix skipped: fix was not authorized for this user')
+    return null
+  }
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -109,4 +122,4 @@ async function status(timeoutMs = 2500) {
   }
 }
 
-module.exports = { suggestFix, indexFix, status }
+module.exports = { suggestFix, indexFix, status, baseUrl: BASE }

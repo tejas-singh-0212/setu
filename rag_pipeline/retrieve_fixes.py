@@ -130,7 +130,10 @@ def retrieve_fixes(
         origin_filter,
     ]
 
-    # Restrict retrieval to the provider when one is supplied.
+    # Restrict retrieval to the provider when one is supplied. This is an
+    # ADDITIONAL narrowing on top of the user_id filter above — never a
+    # replacement — so a shared provider string can't widen the result set
+    # beyond rows the caller owns.
     provider = change.get("provider")
     if provider is not None and str(provider).strip():
         filters.append({"provider": str(provider).strip()})
@@ -152,6 +155,10 @@ def retrieve_fixes(
     for index, record_id in enumerate(ids):
         metadata = metadatas[index] or {}
         if metadata.get("record_origin") not in allowed_origins:
+            continue
+        # Defence in depth: never return a row another account owns, even if a
+        # future filter change accidentally widens the where-clause.
+        if str(metadata.get("user_id", "")).strip() != user_id.strip():
             continue
 
         try:

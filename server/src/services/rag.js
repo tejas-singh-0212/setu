@@ -37,15 +37,24 @@ async function providerEmbed(text) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 8000)
     const model = process.env.EMBED_MODEL || 'text-embedding-3-small'
-    const res = await fetch(`${base.replace(/\/$/, '')}/embeddings`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({ model, input: text, dimensions: DIM }),
-      signal: controller.signal,
-    })
+    const payload = (withDimensions) =>
+      JSON.stringify(withDimensions ? { model, input: text, dimensions: DIM } : { model, input: text })
+    const call = (withDimensions) =>
+      fetch(`${base.replace(/\/$/, '')}/embeddings`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+        },
+        body: payload(withDimensions),
+        signal: controller.signal,
+      })
+    // `dimensions` is an OpenAI-only extension; several free/compatible
+    // providers reject the whole request when they see it. Ask for it once,
+    // then retry bare so a stricter provider still returns real embeddings
+    // instead of silently degrading to hashEmbed.
+    let res = await call(true)
+    if (res.status === 400 || res.status === 422) res = await call(false)
     clearTimeout(timer)
     if (!res.ok) return null
     const data = await res.json()

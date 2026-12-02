@@ -84,6 +84,30 @@ function boundedInt(value, [min, max], name) {
 }
 
 // Validates the client payload and pins it to the incident's monitor.
+// Returns the subset of `ids` that appear in the RAG suggestion cached on the
+// incident for this monitor's latest change event (see routes/incidents.js).
+async function filterToRetrievedEvidence(ids, monitorId) {
+  if (!ids.length) return []
+  try {
+    const { rows } = await query(
+      `SELECT i.diagnosis -> 'ragSuggestion' -> 'suggestion' -> 'retrieved_fix_ids' AS retrieved
+       FROM incident i
+       JOIN changeevent ce ON ce.monitor_id = i.monitor_id
+       WHERE i.monitor_id = $1
+       ORDER BY ce.detected_at DESC, i.opened_at DESC
+       LIMIT 1`,
+      [monitorId]
+    )
+    const retrieved = Array.isArray(rows[0]?.retrieved) ? rows[0].retrieved.map(String) : []
+    if (!retrieved.length) return []
+    const allowed = new Set(retrieved)
+    return ids.filter((id) => allowed.has(id))
+  } catch (e) {
+    console.error('Evidence validation failed (dropping evidenceIds):', e.message)
+    return []
+  }
+}
+
 async function sanitizePayload(kind, payload, monitorId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {}
   const body = { ...payload, monitorId }
@@ -121,9 +145,13 @@ async function sanitizePayload(kind, payload, monitorId) {
     if (!Array.isArray(payload.evidenceIds) || payload.evidenceIds.length > 20) {
       throw new RecoveryError('evidenceIds must be an array of at most 20 items')
     }
-    body.evidenceIds = payload.evidenceIds
+    const ids = payload.evidenceIds
       .filter((x) => typeof x === 'string' && x.trim())
       .map((x) => x.trim().slice(0, 200))
+    // Every cited fix must exist in the suggestion the user was shown for this
+    // monitor's latest change event — evidence the client invented is dropped
+    // so the audit trail can never claim a fix that was never retrieved.
+    body.evidenceIds = await filterToRetrievedEvidence(ids, monitorId)
   }
   return body
 }
@@ -289,6 +317,12 @@ async function approve(id, actor) {
       [id]
     )
     if (action.incident_id) {
+      // The contract may have just moved: a RAG suggestion cached on this
+      // incident was generated against the previous expected/observed pair.
+      await client.query(
+        `UPDATE incident SET diagnosis = diagnosis - 'ragSuggestion' WHERE id = $1`,
+        [action.incident_id]
+      )
       await client.query(
         `UPDATE incident SET status = 'recovering' WHERE id = $1 AND status NOT IN ('resolved', 'failed')`,
         [action.incident_id]
@@ -366,10 +400,13 @@ async function verify(id, actor) {
 
   if (action.incident_id) {
     const incidentStatus = postCheckOk ? 'resolved' : 'failed'
+    // $2/$3 split: incident.status is an enum — binding one parameter both as
+    // the enum (SET) and inside a text IN-list makes Postgres deduce
+    // inconsistent types for it and the whole UPDATE throws.
     await query(
-      `UPDATE incident SET status = $2, closed_at = CASE WHEN $2 IN ('resolved','failed') THEN NOW() ELSE closed_at END
+      `UPDATE incident SET status = $2, closed_at = CASE WHEN $3::text IN ('resolved','failed') THEN NOW() ELSE closed_at END
        WHERE id = $1`,
-      [action.incident_id, incidentStatus]
+      [action.incident_id, incidentStatus, incidentStatus]
     )
     await addEvent(action.incident_id, 'postcheck', actor, { actionId: id, passed: postCheckOk })
   }
@@ -378,21 +415,32 @@ async function verify(id, actor) {
   // Progressive RAG: every VERIFIED fix joins the knowledge base, so retrieval
   // improves with the team's actual fix history (never blocks the response).
   if (postCheckOk) {
-    try {
-      const rag = require('./rag')
-      let monitorRow = null
-      if (monitorId) {
+    // Two independent knowledge sinks: the in-app pgvector store and the
+    // Python RAG pipeline. A failure in either must never suppress the other.
+    let monitorRow = null
+    if (monitorId) {
+      try {
         const m = await query(`SELECT name, url FROM monitor WHERE id = $1`, [monitorId])
         monitorRow = m.rows[0] || null
+      } catch (e) {
+        console.error('Monitor lookup for RAG indexing failed (non-fatal):', e.message)
       }
-      const monitorName = monitorRow?.name || 'monitor'
+    }
+    const monitorName = monitorRow?.name || 'monitor'
+
+    try {
+      const rag = require('./rag')
       await rag.index(
         'incident_fix',
         action.incident_id,
         `Verified ${action.kind} recovery on ${monitorName} (post-check passed): ${JSON.stringify(payload).slice(0, 300)}`,
         actor // scoped to this user — never retrievable by other accounts
       )
+    } catch (e) {
+      console.error('RAG index of verified fix failed (non-fatal):', e.message)
+    }
 
+    try {
       if (action.kind === 'transform' && Array.isArray(payload.mappings) && payload.mappings.length && monitorId) {
         const ragPipeline = require('./ragPipeline')
         let host = 'unknown'
@@ -416,6 +464,9 @@ async function verify(id, actor) {
           const inc = incRes.rows[0] || {}
           await ragPipeline.indexFix(
             {
+              // verify() only reaches here after ownedAction(id, actor) proved the
+              // action belongs to `actor`, on a monitor that belongs to them.
+              authorized: true,
               fixId: `verified-fix-${action.id}`,
               provider: host,
               changeType: RAG_CHANGE_TYPE[ce.change_type] || 'field_renamed',

@@ -94,6 +94,14 @@ router.post('/rollback/:versionId', requireAuth, async (req, res, next) => {
       `UPDATE schemaversion SET status = 'expected' WHERE id = $1 RETURNING *`,
       [version.id]
     )
+    // The expected contract just moved — cached RAG suggestions on this
+    // monitor's open incidents no longer match it.
+    await client.query(
+      `UPDATE incident SET diagnosis = diagnosis - 'ragSuggestion'
+       WHERE monitor_id = $1 AND status NOT IN ('resolved', 'failed')
+         AND diagnosis ? 'ragSuggestion'`,
+      [version.monitor_id]
+    )
     await client.query(
       `INSERT INTO auditlog (entity_type, entity_id, action, actor, payload, user_id)
        VALUES ('schema_version', $1, 'schema.rollback', $2, $3::jsonb, $4)`,

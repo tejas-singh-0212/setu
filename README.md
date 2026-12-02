@@ -118,6 +118,8 @@ uvicorn api:app --host 127.0.0.1 --port 8000
 
 On macOS/Linux you can use `./start-rag.sh` from the repo root instead of the last line. The service reads `server/.env` for `GROQ_API_KEY`, `GROQ_MODEL` and `RAG_SERVICE_TOKEN`. Health check: `http://127.0.0.1:8000/health`.
 
+Schema-fix suggestions are **off by default in a fresh clone** unless the demo fixtures are enabled — the 60 seeded fixes are synthetic, so dev retrieval permits them (`RAG_ALLOW_SYNTHETIC_FIXTURES`, ON by default outside production; `start-rag.sh` exports it). Without them the pipeline reports `insufficient_evidence` and the Diff screen falls back to its built-in suggestions. Production always retrieves verified fixes only.
+
 ### 4. Frontend (`client/`)
 
 ```powershell
@@ -156,6 +158,10 @@ All variables live in **`server/.env`** (template: [`server/.env.example`](serve
 | `RAG_SERVICE_URL` | no | RAG pipeline base URL, default `http://127.0.0.1:8000` |
 | `RAG_SERVICE_TOKEN` | recommended | Shared secret between backend and RAG service (sent as `X-Internal-Token`) |
 | `GROQ_API_KEY` / `GROQ_MODEL` | for RAG suggestions | Used by the RAG pipeline to generate schema-fix proposals |
+| `RAG_ALLOW_INSECURE_LOCAL` | no | Dev only — let the RAG service run without a token on a loopback bind. Ignored when `NODE_ENV=production` |
+| `RAG_ALLOW_SYNTHETIC_FIXTURES` | no | Dev/demo only — allow retrieval of the 60 shipped synthetic fixes. ON by default in dev, always OFF in production. Set `false` to exercise the verified-only path |
+| `EMBED_API_URL` / `EMBED_API_KEY` / `EMBED_MODEL` | no | Embeddings for the in-app pgvector RAG. Falls back to `LLM_*`, then to local hash embeddings. Must be 384-dim |
+| `GROQ_TIMEOUT_SECONDS` | no | Per-call timeout for the RAG service's LLM (1–30, default 7) |
 | `RAG_HOST` / `RAG_PORT` | no | Bind address/port for `start-rag.sh` (default `127.0.0.1:8000`) |
 
 **Generating `RAG_SERVICE_TOKEN`** — any long random string; set it once in `server/.env` and restart both services:
@@ -164,7 +170,7 @@ All variables live in **`server/.env`** (template: [`server/.env.example`](serve
 -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
 ```
 
-If it is left empty the RAG service still works but logs a warning and accepts unauthenticated requests — acceptable only because it binds to `127.0.0.1`.
+If it is left empty the RAG service serves suggestions **unauthenticated** on a loopback bind in development (it logs a warning). `./start-rag.sh` sets `RAG_ALLOW_INSECURE_LOCAL=true` for you. With `NODE_ENV=production` — or any non-loopback `RAG_HOST` — the service **fails closed (503)** until `RAG_SERVICE_TOKEN` is set on both sides.
 
 Never commit `.env` files — `.gitignore` excludes them.
 
@@ -197,6 +203,12 @@ Opening an incident triggers `services/diagnosis.js`:
 3. **LLM** (if configured) writes a two-sentence root cause + next action. Any LLM failure falls back to rules — never a 5xx.
 
 For drift incidents the backend also asks the **RAG pipeline** for a schema-fix suggestion (field mappings citing retrieved historical fixes). Suggestions always require human approval.
+
+The loop is closed in both directions:
+
+- **In** — `POST /api/recovery/:id/verify` runs a post-check probe; only when it passes is the fix indexed back into the pipeline (`POST /internal/v1/fixes`), as a `verified_production` record scoped to the reviewer's `user_id`. That is what makes those suggestions appear for *this* account only.
+- **Evidence is checked, not trusted** — `evidenceIds` on a proposed transform are intersected with the `retrieved_fix_ids` of the suggestion the reviewer was actually shown; anything invented by the client is dropped before the audit row is written.
+- **Cache invalidation** — the suggestion cached on `Incident.diagnosis.ragSuggestion` is dropped whenever the expected contract moves (approve, rollback) or the pipeline endpoint / fixture policy changes.
 
 ### Recovery (approval-gated)
 

@@ -67,20 +67,48 @@ if not os.getenv("RAG_SERVICE_TOKEN", "").strip():
             "RAG_SERVICE_TOKEN is not set and RAG_ALLOW_INSECURE_LOCAL=true — "
             "suggestion endpoint is unauthenticated for local loopback dev only."
         )
-    else:
+    elif os.getenv("NODE_ENV", "").strip().lower() == "production":
         logger.error(
             "RAG_SERVICE_TOKEN is not set — suggestion endpoint will fail closed "
             "(503) until configured."
         )
+    else:
+        logger.warning(
+            "RAG_SERVICE_TOKEN is not set — running unauthenticated on a "
+            "loopback bind (dev default). Set RAG_SERVICE_TOKEN before exposing "
+            "this service or running in production."
+        )
+
+
+def _is_production() -> bool:
+    # NODE_ENV is shared with the Express app (both read server/.env); honour the
+    # Python-native names too for standalone/docker runs. Any one of them saying
+    # "production" wins — never let a stray ENVIRONMENT=development mask it.
+    values = {
+        (os.getenv(name) or "").strip().lower()
+        for name in ("NODE_ENV", "ENVIRONMENT", "APP_ENV")
+    }
+    return bool(values & {"production", "prod"})
 
 
 def _allow_insecure_local() -> bool:
-    if os.getenv("RAG_ALLOW_INSECURE_LOCAL", "").strip().lower() != "true":
+    """True only for a loopback bind outside production.
+
+    The service refuses to run unauthenticated in production; in local dev the
+    default ./start-rag.sh bind (127.0.0.1) keeps it reachable only from this
+    machine, which is the documented dev setup.
+    """
+    if _is_production():
         return False
-    if os.getenv("NODE_ENV", "").strip().lower() == "production":
-        return False
+    # Loopback is a hard requirement: the flag can only *disable* the dev
+    # shortcut, never widen it to a public bind.
     host = os.getenv("RAG_HOST", "127.0.0.1").strip().lower()
-    return host in LOOPBACK_HOSTS
+    if host not in LOOPBACK_HOSTS:
+        return False
+    flag = os.getenv("RAG_ALLOW_INSECURE_LOCAL", "").strip().lower()
+    if flag in {"false", "0", "no"}:
+        return False
+    return True
 
 
 def require_service_token(token: Optional[str]) -> None:
@@ -90,7 +118,10 @@ def require_service_token(token: Optional[str]) -> None:
             return
         raise HTTPException(
             status_code=503,
-            detail="RAG service authentication is not configured.",
+            detail=(
+                "RAG service authentication is not configured. Set "
+                "RAG_SERVICE_TOKEN (production) or bind to loopback for dev."
+            ),
         )
     if not token or not hmac.compare_digest(token, service_token):
         raise HTTPException(status_code=401, detail="Unauthorized")
@@ -107,11 +138,20 @@ def validate_user_id(user_id: str) -> str:
 
 
 def _allow_synthetic_fixtures(requested: Optional[bool]) -> bool:
-    if os.getenv("NODE_ENV", "").strip().lower() == "production":
+    """Synthetic fixtures are dev/demo data.
+
+    Policy: always excluded in production; in dev they are ON by default
+    (the shipped seed is synthetic) and can be turned off with
+    RAG_ALLOW_SYNTHETIC_FIXTURES=false. A request may also opt out per call.
+    """
+    if _is_production():
         return False
-    if os.getenv("RAG_ALLOW_SYNTHETIC_FIXTURES", "").strip().lower() != "true":
+    if requested is False:
         return False
-    return requested is not False
+    flag = os.getenv("RAG_ALLOW_SYNTHETIC_FIXTURES", "").strip().lower()
+    if flag in {"false", "0", "no"}:
+        return False
+    return True
 
 
 def _classify_evidence_origin(

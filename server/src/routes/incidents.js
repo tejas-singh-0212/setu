@@ -171,11 +171,15 @@ router.get('/:id', requireAuth, async (req, res, next) => {
         const useSynthetic =
           process.env.NODE_ENV !== 'production' && process.env.RAG_ALLOW_SYNTHETIC_FIXTURES === 'true'
         const cached = incident.diagnosis?.ragSuggestion
+        // A cached suggestion is only reusable while the RAG *source* is
+        // unchanged: same change event, same synthetic-fixture policy, same
+        // pipeline generation mode. Anything else is regenerated.
         const cacheHit =
           cached &&
           cached.changeId === ce.id &&
           Boolean(cached.synthetic) === useSynthetic &&
-          cached.suggestion
+          cached.suggestion &&
+          cached.pipelineUrl === (ragPipeline.baseUrl ? ragPipeline.baseUrl() : undefined)
 
         if (!ragEnabled) {
           drift.suggestion = null
@@ -200,6 +204,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
             const cachePayload = {
               changeId: ce.id,
               synthetic: useSynthetic,
+              pipelineUrl: ragPipeline.baseUrl(),
               cachedAt: new Date().toISOString(),
               suggestion,
             }
