@@ -1,13 +1,13 @@
 {
   "name": "setu-server",
   "version": "1.0.0",
-  "description": "Setu backend — Express + PostgreSQL (pgvector) + Passport OAuth",
+  "description": "Setu backend \u2014 Express + PostgreSQL (pgvector) + Passport OAuth",
   "type": "commonjs",
   "scripts": {
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "seed": "node scripts/seed.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/"
   },
   "dependencies": {
     "connect-pg-simple": "^9.0.0",

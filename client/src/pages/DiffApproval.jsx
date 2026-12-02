@@ -183,6 +183,8 @@ export default function DiffApproval() {
       setPhaseMsg(verified.postCheckOk
         ? 'Recovery applied and verified — post-check passed.'
         : 'Recovery executed but the post-check failed — see History & Reports.')
+      // The contract moved: reload so the displayed suggestion/versions are not stale.
+      await load()
     } catch (e) {
       setPhase('idle')
       setPhaseMsg(e.message)

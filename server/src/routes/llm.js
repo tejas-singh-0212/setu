@@ -7,12 +7,24 @@ const llm = require('../services/llm')
 const rag = require('../services/rag')
 const ragPipeline = require('../services/ragPipeline')
 
+// The RAG pipeline generates schema-fix suggestions with GROQ_MODEL, while the
+// diagnosis narrative uses LLM_MODEL. Label each from its own variable so the
+// Settings badge can never contradict what actually served the request.
+function labelFor(model) {
+  const m = String(model || '').toLowerCase()
+  if (m.includes('qwen')) return 'Qwen via free inference API'
+  if (!m || m.includes('llama')) return 'Llama via free inference API'
+  return 'OSS model via free inference API'
+}
+
 function providerLabel(configured) {
   if (!configured) return null
-  const model = (process.env.LLM_MODEL || '').toLowerCase()
-  if (model.includes('qwen')) return 'Qwen via free inference API'
-  if (!model || model.includes('llama')) return 'Llama via free inference API'
-  return 'OSS model via free inference API'
+  return labelFor(process.env.LLM_MODEL)
+}
+
+function ragProviderLabel() {
+  const model = (process.env.GROQ_MODEL || '').trim()
+  return model ? labelFor(model) : null
 }
 
 router.get('/status', requireAuth, async (req, res, next) => {
@@ -39,6 +51,7 @@ router.get('/status', requireAuth, async (req, res, next) => {
       ragCount,
       embeddings: ragCount,
       ragPipeline: ragPipelineStatus,
+      ragProvider: ragProviderLabel(),
     })
   } catch (e) { next(e) }
 })
