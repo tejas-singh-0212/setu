@@ -15,6 +15,13 @@ function issuerName(issuer) {
   return issuer.O || issuer.CN || null
 }
 
+// Whole days until a certificate expires, rounded up: one with 12 hours left
+// has not expired yet and must not read as "0 days". Shared with the prober
+// (services/probes.js) so the two can never disagree at a threshold boundary.
+function daysUntil(expiresAt) {
+  return Math.ceil((new Date(expiresAt).getTime() - Date.now()) / DAY_MS)
+}
+
 function checkSsl(host, port = 443) {
   return new Promise((resolve) => {
     let settled = false
@@ -48,10 +55,10 @@ function checkSsl(host, port = 443) {
       done({
         sslIssuer: issuerName(cert.issuer),
         sslExpiresAt: expiresAt,
-        sslDaysLeft: Math.round((expiresAt.getTime() - Date.now()) / DAY_MS),
+        sslDaysLeft: daysUntil(expiresAt),
       })
     })
   })
 }
 
-module.exports = { checkSsl }
+module.exports = { checkSsl, daysUntil }

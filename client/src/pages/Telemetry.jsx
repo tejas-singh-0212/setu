@@ -180,6 +180,9 @@ export default function Telemetry() {
     () => data?.monitors.find((m) => m.id === data.alert.monitorId) || null,
     [data]
   )
+  // Only a high-severity incident is shown in the "bad" palette; a medium or
+  // low one is a warning, and an alert with no open incident is a warning too.
+  const alertCritical = data?.alert?.severity === 'high'
 
   if (error) {
     return <AppLayout dataPage="telemetry"><ErrorState onRetry={load} /></AppLayout>
@@ -345,15 +348,18 @@ export default function Telemetry() {
 
         {/* 4. Active alert */}
         {alert.active ? (
-          <section className="card !p-5 border-bad/40 bg-bad/5" role="alert">
+          <section className={`card !p-5 ${alertCritical ? 'border-bad/40 bg-bad/5' : 'border-warn/40 bg-warn/5'}`} role="alert">
             <div className="flex flex-col md:flex-row md:items-center gap-4">
-              <div className="w-10 h-10 shrink-0 rounded-lg bg-bad/10 text-bad flex items-center justify-center font-bold" aria-hidden="true">!</div>
+              <div className={`w-10 h-10 shrink-0 rounded-lg flex items-center justify-center font-bold ${alertCritical ? 'bg-bad/10 text-bad' : 'bg-warn/10 text-warn'}`} aria-hidden="true">!</div>
               <div className="flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-semibold text-ink">
                     Active Alert: {alert.consecutive} Consecutive Slow Calls Exceeding {fmtMs(alert.threshold)}
                   </h2>
-                  <Pill variant="bad">Critical P1</Pill>
+                  {/* The linked incident's own severity — not a made-up "P1". */}
+                  <Pill variant={alertCritical ? 'bad' : 'warn'}>
+                    {alert.severity ? `${alert.severity} severity` : 'active'}
+                  </Pill>
                 </div>
                 <p className="text-sm text-muted mt-1">
                   {alert.monitorName} <code className="font-mono text-ink bg-slate-100 px-1.5 py-0.5 rounded">{alert.url}</code> is

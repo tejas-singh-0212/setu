@@ -138,6 +138,47 @@ test('a timeout and a network error are told apart', async () => {
   await assert.rejects(llm.chat('s', 'u'), (e) => e.code === 'network_error' && /ECONNREFUSED/.test(e.message))
 })
 
+test('a reply cut off at the token limit is refused, not shown half-finished', async () => {
+  stubFetch([jsonRes(200, { choices: [{ finish_reason: 'length', message: { content: 'The upstream renamed cap' } }] })])
+  await assert.rejects(llm.chat('s', 'u'), (e) => e.code === 'bad_response' && /token limit/.test(e.message))
+
+  // A reasoning model that spent the whole budget thinking: empty content.
+  stubFetch([jsonRes(200, { choices: [{ finish_reason: 'length', message: { content: '' } }] })])
+  await assert.rejects(llm.chat('s', 'u'), (e) => e.code === 'bad_response')
+})
+
+test('the deadline covers the body, not only the headers', async () => {
+  // Headers arrive at once; the body never does, so the body read only ends
+  // when the request's own signal aborts — exactly what fetch does.
+  global.fetch = async (url, opts) => ({
+    ok: true,
+    status: 200,
+    json: () => new Promise((_, reject) => {
+      opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    }),
+  })
+  const started = Date.now()
+  await assert.rejects(llm.chat('s', 'u', { timeoutMs: 60 }), (e) => e.code === 'timeout')
+  assert.ok(Date.now() - started < 1000, 'the call must end at the deadline, not hang on the body')
+})
+
+test('a body that is not JSON is a bad response, not a crash', async () => {
+  stubFetch([() => ({
+    ok: true,
+    status: 200,
+    json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0') },
+  })])
+  await assert.rejects(llm.chat('s', 'u'), (e) => e.code === 'bad_response')
+
+  // …and the same on an error status: the status, not the body, decides.
+  stubFetch([() => ({
+    ok: false,
+    status: 502,
+    json: async () => { throw new SyntaxError('Unexpected token < in JSON at position 0') },
+  })])
+  await assert.rejects(llm.chat('s', 'u'), (e) => e.code === 'http_error' && /^Groq HTTP 502$/.test(e.message))
+})
+
 test('chat() needs both messages', async () => {
   global.fetch = async () => {
     throw new Error('fetch must not be called')

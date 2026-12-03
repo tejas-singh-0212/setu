@@ -30,36 +30,36 @@ function entryLogin(provider, scope) {
   }
 }
 
+// OAuth callback. A custom callback (like entryLogin) so a failed exchange —
+// denied consent, a state mismatch, a provider outage — goes back to the
+// sign-in page instead of falling through to a handler with no req.user (500).
+function callbackLogin(provider) {
+  return (req, res, next) => {
+    passport.authenticate(provider, { session: false }, (err, user) => {
+      if (err) return next(err)
+      if (!user) return res.redirect(`${CLIENT}/login?error=oauth`)
+      authMiddleware
+        .loginUser(req, user)
+        .then(() => res.redirect(DASHBOARD))
+        .catch(next)
+    })(req, res, next)
+  }
+}
+
 // Google OAuth login
 router.get('/google', entryLogin('google', ['profile', 'email']))
 
 // Google OAuth callback
-router.get('/google/callback',
-  passport.authenticate('google', { session: false }),
-  async (req, res, next) => {
-    try {
-      await authMiddleware.loginUser(req, req.user)
-      res.redirect(DASHBOARD)
-    } catch (e) { next(e) }
-  }
-)
+router.get('/google/callback', callbackLogin('google'))
 
 // GitHub OAuth login
 router.get('/github', entryLogin('github', ['user:email']))
 
 // GitHub OAuth callback
-router.get('/github/callback',
-  passport.authenticate('github', { session: false }),
-  async (req, res, next) => {
-    try {
-      await authMiddleware.loginUser(req, req.user)
-      res.redirect(DASHBOARD)
-    } catch (e) { next(e) }
-  }
-)
+router.get('/github/callback', callbackLogin('github'))
 
 // Get current user (protected)
-router.get('/me', authMiddleware.requireAuth, async (req, res) => {
+router.get('/me', authMiddleware.requireAuth, async (req, res, next) => {
   try {
     const result = await query(
       'SELECT id, email, name, avatar_url AS "avatarUrl", provider FROM "User" WHERE id = $1',
@@ -68,7 +68,8 @@ router.get('/me', authMiddleware.requireAuth, async (req, res) => {
     if (!result.rows.length) return res.status(401).json({ error: 'User not found' })
     res.json(result.rows[0])
   } catch (e) {
-    res.status(500).json({ error: e.message })
+    // Through the central handler: a pg error must not be echoed to the client.
+    next(e)
   }
 })
 

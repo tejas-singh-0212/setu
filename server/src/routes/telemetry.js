@@ -9,7 +9,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const range = req.query.range || '24h'
-    if (!(range in telemetry.RANGES)) {
+    // hasOwn, not `in` — see routes/reports.js.
+    if (!Object.hasOwn(telemetry.RANGES, range)) {
       return res.status(400).json({ error: `range must be one of ${Object.keys(telemetry.RANGES).join(', ')}` })
     }
     const monitorId = req.query.monitor || null

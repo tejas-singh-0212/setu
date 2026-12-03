@@ -101,7 +101,8 @@ async function listFor(userId) {
     `SELECT m.*,
             lp.latency_ms AS last_latency_ms,
             avg10.avg_latency_ms AS latency_10m_ms,
-            li.open_incidents AS open_incidents
+            li.open_incidents AS open_incidents,
+            li.open_incident_types AS open_incident_types
      FROM monitor m
      LEFT JOIN LATERAL (
        SELECT latency_ms FROM probe WHERE monitor_id = m.id ORDER BY at DESC LIMIT 1
@@ -111,7 +112,14 @@ async function listFor(userId) {
        WHERE monitor_id = m.id AND at >= NOW() - INTERVAL '10 minutes'
      ) avg10 ON true
      LEFT JOIN LATERAL (
-       SELECT COUNT(*)::int AS open_incidents FROM incident
+       -- Per monitor: how many incidents are still open, and of which kinds.
+       -- The list page needs the kinds to label the row (drift / latency /
+       -- error / dependency) without a second query per row. Cast to text[]:
+       -- an array of an enum type comes back from pg as its literal string
+       -- ("{drift,latency}") instead of a JS array.
+       SELECT COUNT(*)::int AS open_incidents,
+              ARRAY_AGG(DISTINCT type::text) AS open_incident_types
+       FROM incident
        WHERE monitor_id = m.id AND status <> 'resolved'
      ) li ON true
      WHERE m.user_id = $1
@@ -135,10 +143,10 @@ async function create(userId, data) {
   if (!['GET', 'POST'].includes(method)) {
     throw badRequest('Only GET and POST methods are supported for monitors')
   }
-  const url = await assertPublicUrl(data.url) // SSRF guard
 
-  // Validate everything the caller supplied before any database work, so a bad
-  // request fails fast and never depends on the database being reachable.
+  // Validate every field the caller supplied first, so a bad request fails
+  // fast: it never waits on a DNS lookup, and never depends on the database
+  // being reachable.
   const intervalGiven = data.intervalSec !== undefined && data.intervalSec !== null
   const intervalSec = intervalGiven ? intInRange('intervalSec', data.intervalSec, LIMITS.intervalSec) : null
   const timeoutMs =
@@ -150,6 +158,8 @@ async function create(userId, data) {
       ? 0
       : intInRange('retries', data.retries, LIMITS.retries)
   const status = data.status === undefined ? 'active' : validStatus(data.status)
+
+  const url = await assertPublicUrl(data.url) // SSRF guard (the one network step)
 
   // New monitors default to the user's Settings → Telemetry → probe interval
   let resolvedInterval = intervalSec
@@ -177,8 +187,11 @@ async function update(id, data, userId) {
 
   const updateData = {}
   for (const [key, value] of Object.entries(data)) {
-    const column = ALIASES[key] || key
-    if (!(column in EDITABLE)) {
+    // hasOwn, not `in`: "toString", "constructor" and friends are inherited
+    // from Object.prototype and would otherwise pass as editable columns and
+    // reach the UPDATE statement.
+    const column = Object.hasOwn(ALIASES, key) ? ALIASES[key] : key
+    if (!Object.hasOwn(EDITABLE, column)) {
       // Silent no-ops are worse than an error: the caller thinks it changed something.
       throw badRequest(`${key} is not an editable field (name, intervalSec, timeoutMs, retries, status)`)
     }

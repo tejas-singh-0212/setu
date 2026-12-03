@@ -15,14 +15,17 @@ const FILTERS = [
 const SEVERITY_PILL = { high: 'bad', medium: 'warn', low: 'warn', ok: 'ok' }
 
 
-// STATUS cell: derive from the monitor's open incidents (canonical story)
-function statusOf(row, incidents) {
+// STATUS cell: derived from the monitor's own unresolved incidents. The kinds
+// come with the monitor row (GET /api/monitors → openIncidentTypes); the
+// dashboard's incident feed is capped at five entries, so a monitor with a
+// sixth incident used to show "Healthy".
+function statusOf(row) {
   if (row.status === 'paused') return { label: 'Paused', variant: 'neutral' }
-  const mine = incidents.filter((i) => i.monitorId === row.id && i.status !== 'resolved')
-  if (mine.some((i) => i.type === 'drift')) return { label: 'Schema Drift', variant: 'bad' }
-  if (mine.some((i) => i.type === 'error')) return { label: 'Erroring', variant: 'bad' }
-  if (mine.some((i) => i.type === 'latency')) return { label: 'Slow', variant: 'warn' }
-  if (mine.some((i) => i.type === 'dependency')) return { label: 'At risk', variant: 'warn' }
+  const types = row.openIncidentTypes || []
+  if (types.includes('drift')) return { label: 'Schema Drift', variant: 'bad' }
+  if (types.includes('error')) return { label: 'Erroring', variant: 'bad' }
+  if (types.includes('latency')) return { label: 'Slow', variant: 'warn' }
+  if (types.includes('dependency')) return { label: 'At risk', variant: 'warn' }
   return { label: 'Healthy', variant: 'ok' }
 }
 
@@ -85,11 +88,14 @@ export default function Dashboard() {
     setNotice(null)
     try {
       const results = await Promise.allSettled(active.map((m) => post(`/monitors/${m.id}/probe`)))
-      const failed = results.filter((r) => r.status === 'rejected').length
+      // A probe that ran and failed still answers 200 — with ok: false. Only
+      // counting rejected requests reported "Probed 4 monitors" while every
+      // one of them was down.
+      const failed = results.filter((r) => r.status === 'rejected' || r.value?.ok === false).length
       setNotice(
         failed
-          ? `Probed ${active.length - failed} of ${active.length} monitors — ${failed} could not be reached.`
-          : `Probed ${active.length} monitor${active.length === 1 ? '' : 's'}.`
+          ? `Probed ${active.length} monitor${active.length === 1 ? '' : 's'} — ${failed} probe${failed === 1 ? '' : 's'} failed.`
+          : `Probed ${active.length} monitor${active.length === 1 ? '' : 's'} — all healthy.`
       )
       await load()
     } finally {
@@ -138,7 +144,11 @@ export default function Dashboard() {
         <div>
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-ink">Application Health</h1>
-            <span className="pill-ok">● Live probes active</span>
+            {monitors.some((m) => m.status === 'active') ? (
+              <span className="pill-ok">● Live probes active</span>
+            ) : (
+              <span className="pill-neutral">○ All monitors paused</span>
+            )}
           </div>
           <p className="text-slate-500 text-sm mt-1">
             Watching <span className="font-semibold text-ink">{monitors.length} monitors</span> across websites &amp; APIs
@@ -210,7 +220,7 @@ export default function Dashboard() {
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const status = statusOf(row, incidents)
+                  const status = statusOf(row)
                   const action = actionFor(status)
                   return (
                     <tr key={row.id}>

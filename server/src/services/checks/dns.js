@@ -1,7 +1,8 @@
-// DNS check (Part 3) — resolve4(host) with a 5s timeout.
+// DNS check (Part 3) — does the host resolve, and to which addresses?
 // Returns { dnsOk, upstreamHosts } where upstreamHosts = { hosts: [host], addresses: [...] }.
 
 const dns = require('dns').promises
+const net = require('net')
 
 const TIMEOUT_MS = 5000
 
@@ -14,9 +15,16 @@ function withTimeout(promise, ms) {
 }
 
 async function checkDns(host) {
+  // A literal IP needs no lookup at all.
+  if (net.isIP(host)) return { dnsOk: true, upstreamHosts: { hosts: [host], addresses: [host] } }
   try {
-    const addresses = await withTimeout(dns.resolve4(host), TIMEOUT_MS)
-    return { dnsOk: addresses.length > 0, upstreamHosts: { hosts: [host], addresses } }
+    // dns.lookup (the system resolver) answers for A and AAAA records, so an
+    // IPv6-only host is not reported as a DNS failure.
+    const found = await withTimeout(dns.lookup(host, { all: true }), TIMEOUT_MS)
+    return {
+      dnsOk: found.length > 0,
+      upstreamHosts: { hosts: [host], addresses: found.map((a) => a.address) },
+    }
   } catch (e) {
     return { dnsOk: false, upstreamHosts: { hosts: [host], addresses: [], error: e.code || e.message } }
   }

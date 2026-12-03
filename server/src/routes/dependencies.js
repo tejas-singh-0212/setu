@@ -46,12 +46,20 @@ router.get('/', requireAuth, async (req, res, next) => {
         [userId]
       ),
       query(
+        // A failure is a check that found something (same rule as isWarning),
+        // plus an HTTPS monitor whose certificate could not be read at all.
+        // ssl_days_left IS NULL on a plain-HTTP monitor just means "there is
+        // no certificate", which is not a failure.
         `SELECT COUNT(*)::int AS checks,
-                COUNT(*) FILTER (WHERE dc.dns_ok = false OR dc.ssl_days_left IS NULL)::int AS failures
+                COUNT(*) FILTER (
+                  WHERE dc.dns_ok = false OR dc.rate_limited = true
+                     OR (dc.ssl_days_left IS NOT NULL AND dc.ssl_days_left <= $2)
+                     OR (dc.ssl_days_left IS NULL AND m.url LIKE 'https://%')
+                )::int AS failures
          FROM dependencycheck dc
          JOIN monitor m ON m.id = dc.monitor_id
          WHERE m.user_id = $1 AND dc.at >= date_trunc('day', NOW())`,
-        [userId]
+        [userId, checks.SSL_WARN_DAYS]
       ),
     ])
     const items = latest.rows.map(toDto)

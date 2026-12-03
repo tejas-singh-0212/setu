@@ -15,8 +15,16 @@ const { normalizeIntervalSec } = require('./probeLogic')
 
 const REFRESH_MS = 30000 // pick up new / paused / re-timed monitors within 30s
 
-// monitorId → { intervalSec, timer, running }
+// monitorId → { intervalSec, timer }
 const tasks = new Map()
+// Monitors with a probe in flight. Kept apart from `tasks` on purpose: a
+// reschedule rebuilds the timer entry, and an in-flight probe has to keep
+// blocking the next run when that happens.
+const inFlight = new Set()
+
+// Interval handles owned by init(), so stopAll() can really stop everything.
+let refreshTimer = null
+const hookTimers = []
 
 function stopTask(monitorId) {
   const entry = tasks.get(monitorId)
@@ -26,10 +34,10 @@ function stopTask(monitorId) {
 }
 
 async function runOnce(monitorId) {
-  const entry = tasks.get(monitorId)
-  // Never let a slow probe pile up behind itself.
-  if (!entry || entry.running) return
-  entry.running = true
+  // Never let a slow probe pile up behind itself — including right after a
+  // reschedule, when the timer has just been rebuilt.
+  if (!tasks.has(monitorId) || inFlight.has(monitorId)) return
+  inFlight.add(monitorId)
   try {
     // Fresh row: the monitor may have been edited, paused or deleted since the
     // timer was created.
@@ -46,25 +54,24 @@ async function runOnce(monitorId) {
   } catch (e) {
     console.error(`Scheduled probe failed for monitor ${monitorId}:`, e.message)
   } finally {
-    // Only clear the flag if this is still the live entry — a reschedule may
-    // already have replaced it.
-    const current = tasks.get(monitorId)
-    if (current === entry) current.running = false
+    inFlight.delete(monitorId)
   }
 }
 
 function startTask(monitor) {
+  const alreadyRunning = inFlight.has(monitor.id)
   stopTask(monitor.id) // never leave an orphaned timer behind
   const intervalSec = normalizeIntervalSec(monitor.interval_sec)
-  const entry = { intervalSec, timer: null, running: false }
+  const entry = { intervalSec, timer: null }
   tasks.set(monitor.id, entry)
   entry.timer = setInterval(() => {
     runOnce(monitor.id)
   }, intervalSec * 1000)
   console.log(`Probe timer started for ${monitor.name || monitor.id}: every ${intervalSec}s`)
-  // Probe once straight away so a restart does not leave the monitor blind for
-  // a whole interval.
-  runOnce(monitor.id)
+  // Probe once straight away so a restart — or a new interval — does not leave
+  // the monitor blind for a whole interval. Skipped when one is already in
+  // flight: that probe is the "now" run, and a second one would race it.
+  if (!alreadyRunning) runOnce(monitor.id)
 }
 
 async function doRefresh() {
@@ -104,11 +111,16 @@ function refreshMonitors() {
 
 function stopAll() {
   for (const id of [...tasks.keys()]) stopTask(id)
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
+  for (const timer of hookTimers.splice(0)) clearInterval(timer)
 }
 
 function init() {
   refreshMonitors()
-  setInterval(refreshMonitors, REFRESH_MS)
+  if (!refreshTimer) refreshTimer = setInterval(refreshMonitors, REFRESH_MS)
 
   // Load scheduled hooks
   const hooksDir = path.join(__dirname, '../hooks/scheduled')
@@ -122,7 +134,7 @@ function init() {
           .then(() => hook.run())
           .catch((e) => console.error(`Scheduled hook "${hook.name}" failed:`, e))
       }
-      setInterval(tick, intervalMs)
+      hookTimers.push(setInterval(tick, intervalMs))
       tick() // run once at boot so checks exist without waiting a full interval
       console.log(`Scheduled hook "${hook.name}" started: ${intervalMs}ms interval`)
     }

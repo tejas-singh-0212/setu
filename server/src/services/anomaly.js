@@ -2,6 +2,7 @@
 // evaluate(probe, monitor) — probe is the inserted Probe row, monitor the Monitor row.
 
 const { query } = require('../lib/db')
+const { withAdvisoryLock } = require('../lib/advisoryLock')
 
 async function getNumberSetting(key, fallback, userId) {
   const result = await query('SELECT value FROM setting WHERE key = $1 AND user_id = $2', [key, userId])
@@ -12,25 +13,30 @@ async function getNumberSetting(key, fallback, userId) {
 }
 
 async function createIncidentIfNotExists(monitorId, type, severity, title, probableCause) {
-  const existing = await query(
-    `SELECT id FROM incident WHERE monitor_id = $1 AND type = $2
-       AND status <> 'resolved' LIMIT 1`,
-    [monitorId, type]
-  )
-  if (existing.rows.length) return null
+  // The SELECT and the INSERT must not interleave with another probe of the
+  // same monitor (a scheduled tick and "Run Probe Now" can run at the same
+  // time), or both would pass the check and open an incident.
+  return withAdvisoryLock(`anomaly-incident:${monitorId}:${type}`, async (client) => {
+    const existing = await client.query(
+      `SELECT id FROM incident WHERE monitor_id = $1 AND type = $2
+         AND status <> 'resolved' LIMIT 1`,
+      [monitorId, type]
+    )
+    if (existing.rows.length) return null
 
-  const result = await query(
-    `INSERT INTO incident (monitor_id, type, severity, title, probable_cause, status)
-     VALUES ($1, $2, $3, $4, $5, 'open') RETURNING id`,
-    [monitorId, type, severity, title, probableCause]
-  )
+    const result = await client.query(
+      `INSERT INTO incident (monitor_id, type, severity, title, probable_cause, status)
+       VALUES ($1, $2, $3, $4, $5, 'open') RETURNING id`,
+      [monitorId, type, severity, title, probableCause]
+    )
 
-  await query(
-    `INSERT INTO incidentevent (incident_id, kind, actor, payload)
-     VALUES ($1, 'detected', 'system', $2::jsonb)`,
-    [result.rows[0].id, JSON.stringify({ source: 'probe' })]
-  )
-  return result.rows[0].id
+    await client.query(
+      `INSERT INTO incidentevent (incident_id, kind, actor, payload)
+       VALUES ($1, 'detected', 'system', $2::jsonb)`,
+      [result.rows[0].id, JSON.stringify({ source: 'probe' })]
+    )
+    return result.rows[0].id
+  })
 }
 
 async function evaluate(probe, monitor) {

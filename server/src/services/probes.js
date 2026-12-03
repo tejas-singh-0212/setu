@@ -15,6 +15,7 @@ const net = require('net')
 const tls = require('tls')
 const { safeFetch, guardedLookup } = require('../lib/netGuard')
 const { clampRetries, backoffMs, isTransientFailure, healthDelta } = require('./probeLogic')
+const { daysUntil } = require('./checks/ssl')
 
 // Load afterProbe hooks (C2 contract): hooks/afterProbe/*.js
 // ctx = { monitor, probe, payload, pool }
@@ -122,27 +123,44 @@ function readSslDaysLeft(hostname, port) {
       if (!cert || !cert.valid_to) return done(null)
       const expires = new Date(cert.valid_to)
       if (Number.isNaN(expires.getTime())) return done(null)
-      done(Math.ceil((expires - Date.now()) / (1000 * 60 * 60 * 24)))
+      done(daysUntil(expires))
     })
-    session.on('error', () => done(0))
-    session.setTimeout(3000, () => done(0))
+    // A handshake error or a timeout means the expiry is unknown. Null says
+    // that; 0 would read as "expired" everywhere days-left is shown, and the
+    // dependency check already stores null for the same situation.
+    session.on('error', () => done(null))
+    session.setTimeout(3000, () => done(null))
+  })
+}
+
+const DNS_TIMEOUT_MS = 5000
+
+// Does the host resolve? dns.lookup (the system resolver) answers for A and
+// AAAA records and returns a literal IP as-is, so an IPv6-only host — or a URL
+// that already contains an IP — is not reported as a DNS failure.
+function resolves(hostname) {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (ok) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    const timer = setTimeout(() => done(false), DNS_TIMEOUT_MS)
+    dns.lookup(hostname, (err) => done(!err))
   })
 }
 
 async function runProbe(monitor) {
   const url = new URL(monitor.url)
-  const hostname = url.hostname
+  // URL.hostname keeps the brackets around an IPv6 literal; the DNS, TLS and
+  // net.isIP calls below all want the bare address.
+  const hostname = url.hostname.replace(/^\[|\]$/g, '')
   const protocol = url.protocol.replace(':', '')
 
   // DNS check
-  let dnsOk = true
-  try {
-    await new Promise((resolve, reject) => {
-      dns.resolve4(hostname, (err) => (err ? reject(err) : resolve()))
-    })
-  } catch (e) {
-    dnsOk = false
-  }
+  const dnsOk = await resolves(hostname)
 
   // HTTP/HTTPS request, with retries for transient failures
   const result = await requestWithRetries(monitor)
@@ -150,20 +168,17 @@ async function runProbe(monitor) {
   const responsePayload = parsePayload(result.body, monitor, ok)
 
   // SSL days left (for HTTPS). Only meaningful once the host has answered.
+  // readSslDaysLeft resolves to null when the certificate cannot be read.
   let sslDaysLeft = null
   if (protocol === 'https' && statusCode > 0) {
-    try {
-      sslDaysLeft = await readSslDaysLeft(hostname, Number(url.port) || 443)
-    } catch (e) {
-      sslDaysLeft = 0
-    }
+    sslDaysLeft = await readSslDaysLeft(hostname, Number(url.port) || 443)
   }
 
   // Create probe record
   const inserted = await execute(
-    `INSERT INTO probe (monitor_id, ok, status_code, latency_ms, schema_ok, error, dns_ok, ssl_days_left, attempts)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-    [monitor.id, ok, statusCode, latencyMs, true, error, dnsOk, sslDaysLeft, attempts]
+    `INSERT INTO probe (monitor_id, ok, status_code, latency_ms, error, dns_ok, ssl_days_left, attempts)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+    [monitor.id, ok, statusCode, latencyMs, error, dnsOk, sslDaysLeft, attempts]
   )
 
   // Stamp the probe time and move the health score in ONE statement, so two
@@ -203,7 +218,9 @@ async function runProbe(monitor) {
 const RANGE_MS = { '1h': 3600000, '6h': 21600000, '24h': 86400000, '7d': 604800000 }
 
 async function getHistory(monitorId, range = '24h', userId = null) {
-  const ms = RANGE_MS[range] || RANGE_MS['24h']
+  // hasOwn: an inherited key such as "constructor" is truthy and would turn
+  // into an Invalid Date (a 500 from the timestamptz cast).
+  const ms = Object.hasOwn(RANGE_MS, range) ? RANGE_MS[range] : RANGE_MS['24h']
   const from = new Date(Date.now() - ms)
 
   const result = await query(
@@ -219,4 +236,4 @@ async function getHistory(monitorId, range = '24h', userId = null) {
   return result.rows
 }
 
-module.exports = { runProbe, getHistory }
+module.exports = { runProbe, getHistory, RANGE_MS }

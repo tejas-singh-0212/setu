@@ -1,7 +1,7 @@
 // Login — context.md §5.1 (split layout, no shell)
 
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Check } from 'lucide-react'
 
 function GoogleIcon() {
@@ -25,7 +25,11 @@ function GitHubIcon() {
 
 export default function Login() {
   const navigate = useNavigate()
+  const [params] = useSearchParams()
   const [checking, setChecking] = useState(true)
+  // The OAuth callback sends the user back here when the exchange fails
+  // (consent denied, state mismatch, provider outage).
+  const oauthError = params.get('error') === 'oauth'
 
   useEffect(() => {
     ;(async () => {
@@ -84,6 +88,11 @@ export default function Login() {
             </div>
           ) : (
             <>
+              {oauthError && (
+                <p className="mb-4 rounded-lg border border-bad/30 bg-bad/5 px-3 py-2 text-sm text-bad" role="alert">
+                  Sign-in did not complete. Please try again.
+                </p>
+              )}
               <button
                 className="w-full flex items-center justify-center gap-3 px-6 py-3 rounded-lg font-medium bg-white border border-slate-300 text-ink hover:bg-slate-50 active:bg-slate-100 transition-colors"
                 onClick={() => { window.location.href = '/api/auth/google' }}

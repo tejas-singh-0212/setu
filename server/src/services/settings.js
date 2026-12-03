@@ -31,7 +31,7 @@ async function getAll(userId) {
   const { rows } = await query('SELECT key, value FROM setting WHERE user_id = $1', [userId])
   // Only known keys leave this function. A row for a retired setting (one an
   // older release wrote) stays in the table but no longer reaches the client.
-  for (const r of rows) if (r.key in DEFAULTS) out[r.key] = r.value
+  for (const r of rows) if (Object.hasOwn(DEFAULTS, r.key)) out[r.key] = r.value
   return out
 }
 
@@ -52,7 +52,9 @@ function validate(body) {
   for (const key of keys) {
     if (LOCKED.includes(key)) {
       errors.push(`${key} is locked ON and cannot be changed`)
-    } else if (!(key in WRITABLE)) {
+    } else if (!Object.hasOwn(WRITABLE, key)) {
+      // hasOwn, not `in`: "toString" and friends are inherited from
+      // Object.prototype and would otherwise pass as writable settings.
       errors.push(`${key} is not a writable setting`)
     } else if (!WRITABLE[key](body[key])) {
       errors.push(`Invalid value for ${key}`)

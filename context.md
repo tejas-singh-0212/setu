@@ -64,13 +64,13 @@ Setu is a **central web platform that automates website & API maintenance** not 
 | Scheduler | Per-monitor probe timers inside the Express server (any interval from 10 s to 24 h; edits apply without a restart) |
 | Demo target | **REST Countries API** `https://restcountries.com/v3.1/all?fields=...` + sample websites |
 
-Repo: `setup-db.sql` (schema + seed, single source of truth) · `server/` (Express + pg) · `client/` (Vite React) · `frontend/` (v1 HTML reference only).
+Repo: `setup-db.sql` (schema + seed, single source of truth) · `server/` (Express + pg) · `client/` (Vite React).
 
 ---
 
 ## 4. Design system (UNCHANGED — v1 stays valid)
 
-### Colors (in `client/src/styles/tailwind.config.js`)
+### Colors (in `client/tailwind.config.js`)
 | Token | Value | Use |
 |---|---|---|
 | `cream` | `#F7F1E8` | page background |
@@ -90,7 +90,7 @@ Repo: `setup-db.sql` (schema + seed, single source of truth) · `server/` (Expre
 - Cards: white, `border border-slate-200`, subtle shadow — never content directly on cream
 
 ### Shell (React components `<Sidebar/>` + `<Topbar/>` — v1 `shell.js` ported)
-**Sidebar (w-64, white):** logo + Setu PROD · workspace selector · WORKSPACE label · nav (active = blue bg/white text):
+**Sidebar (w-64, white):** logo + "Setu" · WORKSPACE label with the workspace name ("Setu Demo", static) · nav (active = blue bg/white text):
 
 1. **Dashboard** (`dashboard`)
 2. **Monitors** (`monitors`)
@@ -101,10 +101,11 @@ Repo: `setup-db.sql` (schema + seed, single source of truth) · `server/` (Expre
 7. **History & Reports** (`history`)
 8. **Settings** (`settings`)
 
-Bottom: live status · Documentation · user card (logged-in user).
-**Topbar:** Setu Studio · search · Healthy pill · production/staging · bell · Feedback *(visual only)*.
+Bottom: live status · user card (logged-in user) · logout.
+**Topbar:** "Setu Studio" breadcrumb (section › page) · notification bell (live, see `NotificationBell`). The v1 visual-only controls (search, Healthy pill, environment switch, Feedback) are gone.
 
 `data-page` values: `login` · `onboarding` (both **no shell**) · `dashboard` · `monitors` · `incidents` · `diff` (sidebar active = incidents) · `telemetry` · `dependencies` · `recommendations` · `history` · `settings` · `states` (active = dashboard).
+Every route except `/login` and `/states` is behind `RequireAuth` — `/onboarding` included, because it creates a monitor.
 
 ### Component classes (port v1 `components.css` as-is)
 `.btn-primary/.btn-secondary/.btn-danger` · `.card` · `.stat-card` · `.pill-ok/warn/bad/ai/neutral` · `.badge-count` · `.table-base` · `.input-base` · `.overlay` system · focus-visible outlines.
@@ -131,7 +132,7 @@ Every screen except Login/Add Monitor includes the shell.
 - Primary **"Start Monitoring"** → dashboard. Footer "You can add more monitors after setup."
 
 ### 5.3 Dashboard — `dashboard`
-- Header: **"Application Health"** + green chip "● Live probes active" · sub "Watching **4 monitors** across websites & APIs · last probe 18s ago" · buttons **"+ Add Monitor"** (→ onboarding) · **"Run Probe Now"** (→ states)
+- Header: **"Application Health"** + green chip "● Live probes active" (only while at least one monitor is active; otherwise a grey "○ All monitors paused") · sub "Watching **4 monitors** across websites & APIs · last probe 18s ago" · buttons **"+ Add Monitor"** (→ onboarding) · **"Run Probe Now"** (→ states). Each row's STATUS chip comes from that monitor's own unresolved incidents (`openIncidentTypes` on `GET /api/monitors`), not from the five-entry incident feed.
 - **4 stat cards:** MONITORS `4` (2 APIs · 2 websites) · OPEN INCIDENTS `2` (red, "Action required") · AVG HEALTH SCORE `94%` (green, +2 this week) · AVG RESPONSE TIME `312ms` (p99 1.1s)
 - **Monitors table** (filter + type chips ALL/WEBSITE/API): columns MONITOR · TYPE · STATUS · HEALTH · LATENCY (10M) · LAST PROBE · ACTIONS. Canonical rows:
 
@@ -156,13 +157,13 @@ Every screen except Login/Add Monitor includes the shell.
 - Canonical rows:
   1. Today 14:22 · REST Countries API · **Drift** (red) · High · "Upstream renamed `capital` field" · Open · **Review →** → `diff`
   2. Today 11:18 · JSONPlaceholder · **Latency** (amber) · Med · "3 consecutive calls >1,000ms" · Diagnosing · **Open →** → `telemetry`
-  3. Yesterday · Wikipedia · **Dependency** (amber) · Low · "SSL cert expires in 12 days" · Open · **Open →** → `dependencies`
+  3. Yesterday · REST Countries API · **Dependency** (amber) · Low · "SSL cert expires in 12 days" · Open · **Open →** → `dependencies`
   4. Yesterday · Open-Meteo Site · **Error** (red) · Med · "5xx burst (7 requests/5min)" · Resolved · **View →** → `history`
-- Non-drift rows expand inline (no navigation): timeline (detected → diagnosis → remedies suggested → resolved) + **Diagnosis** panel + **Suggested remedies** (generate/regenerate) + Mark resolved / Reopen
+- Non-drift rows expand inline (no navigation): timeline (detected → diagnosis → remedies suggested → resolved) + **Diagnosis** panel + **Suggested remedies** (generate/regenerate) + **Open full view** (→ `diff/:id`, the same page drift rows open) + Mark resolved / Reopen. The detail loads at once and the row polls while `diagnosisPending` is true.
 
 ### 5.6 Diff & Diagnosis (drift incident detail) — `diff/:incidentId`
 - The v1 diff screen (guardrail banner, badges, side-by-side contract diff) — **plus two new panels:**
-- **Probable Root Cause** card (violet "AI · LLM" badge when the model wrote the narrative, grey "Rules" otherwise): "Upstream renamed `capital` → `capital_city`, removed `flag` and changed `population` from number to string, so the response no longer matches the expected contract. The owning team should confirm the change is intended, then remap the fields or publish a new contract version." + confidence pill
+- **Probable Root Cause** card (violet "AI · LLM" badge when the model wrote the narrative, grey "Rules" otherwise): "Upstream renamed `capital` → `capital_city`, removed `flag` and changed `population` from number to string, so the response no longer matches the expected contract. The owning team should confirm the change is intended, then remap the fields or publish a new contract version." + confidence pill. The page opens immediately: the first diagnosis is generated in the background and the page polls until it arrives ("Diagnosis is being generated…").
 - **Suggested remedies** (three read-only cards, best first): each card shows rank, kind, title, **Why it fits**, steps, field mappings (when the kind is a mapping), **Trade-off** and confidence. The section header shows the source (LLM, or Rules with the reason for the fallback) and a **Regenerate** button; when nothing is stored yet, a **Generate 3 remedies** button. Every card carries the note that Setu cannot apply it
 - There is nothing to confirm or approve on this screen: no confirm overlay, no bottom action bar. The diff rows come from the change list recorded on the incident (name-similarity pairing is only a fallback for older incidents).
 - Canonical diff data = v1 spec (expected v3.2-style contract vs detected v4.0-style) with `capital/capital_city` naming now (rename the fields from v1 Stripe story to REST Countries: `capital → capital_city`, removed `flag`, type-changed `population`)
@@ -182,9 +183,9 @@ Every screen except Login/Add Monitor includes the shell.
 - Cards (each: source badge, title, **Why** (evidence), suggested action, buttons **Mark as read** (acknowledge) · **Dismiss** — acknowledging only records that a human read the card):
   1. **"Add retry with exponential backoff to JSONPlaceholder monitor"** — Why: repeated slow calls above the latency threshold · Mark as read / Dismiss
   2. **"Remap drifted fields for REST Countries API"** — Why: an open drift incident on this monitor · Mark as read / Dismiss
-  3. **"Extend probe interval for Open-Meteo Site to 2 minutes"** — Why: 0 anomalies on website monitors in 7 days; cuts noise · Mark as read / Dismiss
+  3. **"Extend probe interval for Wikipedia to 2 minutes"** — Why: 0 anomalies on Wikipedia in 7 days; cuts noise · Mark as read / Dismiss (Open-Meteo had a 5xx burst 30 h ago, so it is not offered)
   4. **"Renew SSL certificate for restcountries.com"** — Why: expires in 12 days (from `dependencies`) · Mark as read / Dismiss
-- No fixed schedule and no footer countdown: the cards are derived from the account's own monitors, incidents and dependency checks each time the page loads.
+- No fixed schedule and no footer countdown: every time the page loads, the cards the account's own monitors, incidents and dependency checks justify are added if they are not on the list yet. Cards already on the list stay until they are marked as read or dismissed.
 
 ### 5.10 History & Reports — `history`
 - **Section A:** Contract Evolution Ribbon (version cards), snapshot table, Snapshot Inspector — all **read-only**, no rollback
@@ -196,7 +197,8 @@ Every screen except Login/Add Monitor includes the shell.
 
 ### 5.11 Settings — `settings`
 - Tabs: **General** (profile: name, email, avatar from OAuth · session "Signed in with Google") · **LLM** · **Telemetry Rules** · **Safety** · **Danger Zone**
-- **LLM card** (no user API key!): status card — Diagnosis model (read-only, set by server env) with a ● Configured / ○ Not configured / ○ Unknown pill and a note when the status endpoint is unreachable · "Remedies per incident: 3" · "Without a key: Rules" · admin note "key set by the administrator"
+- **LLM card** (no user API key!): status card — Diagnosis model (read-only, set by server env) with a ● Configured / ○ Not configured / ○ Unknown pill and a note when the status endpoint is unreachable · "Remedies per incident: 3" · "Without a key: Rules" · admin note "key set by the administrator" (only when a key is configured)
+- **Telemetry Rules:** latency threshold slider 100–10,000 ms (the range the server accepts) · consecutive slow calls · default probe interval
 - **Scope & Safety card (read-only):** no writes upstream · suggestions are advisory · no rollback · humans resolve incidents
 - **Telemetry Rules:** latency threshold slider 1,000ms · consecutive slow calls `3` · probe interval default · schema inspection inline
 - **Danger Zone:** Clear incident history (red outline) — no link needed
@@ -214,15 +216,18 @@ Every screen except Login/Add Monitor includes the shell.
 | `GET /api/auth/google`, `/api/auth/github`, `GET /api/auth/me`, `POST /api/auth/logout` | OAuth login/session |
 | `GET/POST /api/monitors`, `PATCH/DELETE /api/monitors/:id` | monitor CRUD |
 | `POST /api/monitors/:id/probe` | run probe now |
-| `GET /api/probes?monitor=` | probe history |
+| `GET /api/probes?monitor=&range=` | probe history — API only; no screen calls it |
 | `GET /api/health` | dashboard aggregates |
-| `GET /api/incidents`, `GET /api/incidents/:id` | incident list/detail (includes diagnosis) |
+| `GET /api/incidents`, `GET /api/incidents/:id` | incident list / detail (the detail starts a missing diagnosis in the background and answers at once with `diagnosisPending`) |
 | `POST /api/incidents/:id/suggest` | generate/store three remedies (`{force:true}` regenerates) |
 | `POST /api/incidents/:id/resolve` · `/reopen` | human closes / reopens the incident |
-| `GET /api/dependencies` | dependency checks |
-| `GET/POST /api/recommendations`, `POST /api/recommendations/:id/acknowledge|dismiss` | recommendations (acknowledge = mark as read, executes nothing) |
+| `GET /api/dependencies`, `POST /api/dependencies/remind`, `POST /api/dependencies/:monitorId/check` | dependency checks · create a reminder card · run one check now |
+| `GET /api/telemetry?range=&monitor=` | latency percentiles, curve, slow calls, active alert, remedies |
+| `GET /api/history` | contract versions and change events (read-only) |
+| `GET/POST /api/recommendations`, `POST /api/recommendations/:id/acknowledge|dismiss` | recommendations (acknowledge = mark as read, executes nothing). `POST` is API only; the UI creates cards from the Dependencies page |
 | `GET /api/reports?range=` | incident stats, suggested-fix coverage, per-incident history |
-| `GET/PUT /api/settings` | thresholds, scope, LLM status |
+| `GET/PUT /api/settings` | thresholds, scope |
+| `GET /api/llm/status` | configured model + whether a key is set (never the key) |
 
 Auth: session cookie on **every** route except `/api/auth/google|github`.
 
@@ -263,13 +268,17 @@ validates the output, and stores it on `Incident.suggestion` (jsonb):
  "generatedAt":"ISO-8601","appliesChanges":false}
 ```
 
-Stored once, reused; `{force:true}` regenerates (rate-limited). Opening a page must never trigger an LLM call.
+Stored once, reused; `{force:true}` regenerates (rate-limited). Opening a page must never generate remedies —
+only `POST /api/incidents/:id/suggest` does. The one LLM call a page load may start is the **diagnosis
+narrative**: `GET /api/incidents/:id` kicks it off in the background when `Incident.diagnosis` is empty and
+answers immediately with `diagnosisPending: true`; the client polls the same endpoint until the diagnosis is
+there. That request never waits on the model, and a failed call leaves the rules summary.
 Without a key, on a failed call, or after two rejected replies, three rules-based remedies are stored instead
 with `source:"rules"` and a `fallbackReason`.
 
 **R3 — Humans resolve.** `POST /api/incidents/:id/resolve` → `status='resolved'` + `closed_at`, plus an
-`IncidentEvent(resolved)` and an `AuditLog` row; `/reopen` reverses it. History and reports show **pending
-vs resolved** and **remedy coverage** — never a recovery success rate.
+`IncidentEvent(resolved)` and an `AuditLog` row; `/reopen` reverses it (same trail, same audit row). History
+and reports show **pending vs resolved** and **remedy coverage** — never a recovery success rate.
 
 **R4 — Nothing to roll back.** `History` is a read-only ledger of observed contracts. There is no
 `POST /history/rollback/:id`, no `RecoveryAction`, no `MappingFix`, no approval gate, no post-check.
@@ -284,7 +293,9 @@ repair attempt, then the rules fallback. The Groq key stays in server env and ne
 
 **R6 — Schema is the single source of truth.** `setup-db.sql` (repo root) creates and seeds everything and is
 idempotent — safe to re-run on an existing database. Application code reads/writes through `server/src/lib/db.js`;
-it never alters the schema at runtime.
+it never alters the schema at runtime. The file also enables Row Level Security on every table (no policies):
+the backend reaches Postgres as the table owner and is unaffected, while the project's public Supabase data
+API is denied everything.
 
 **R7 — Tenant isolation.** Every route filters by `req.session.userId`; a suggestion or a resolve/reopen is
 pinned to the incident's own monitor and re-checks ownership.

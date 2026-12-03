@@ -3,7 +3,7 @@
 // fix lands — Setu only observes and suggests.
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { AppLayout, Skeleton, EmptyState, ErrorState, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime, timeValue } from '../lib/time'
@@ -65,7 +65,8 @@ function SuggestPanel({ incident, suggestion, onDone }) {
     setError(null)
     try {
       await post(`/incidents/${incident.id}/suggest`, force ? { force: true } : {})
-      onDone()
+      // Re-read the row: the remedies just generated are what this panel shows.
+      await onDone()
     } catch (e) {
       setError(e.message)
     } finally {
@@ -100,28 +101,92 @@ function SuggestPanel({ incident, suggestion, onDone }) {
   )
 }
 
-function ExpandedRow({ incidentId, onClose, onChanged }) {
+// The first diagnosis is generated in the background, so the detail request
+// returns at once with diagnosisPending: true. Poll until it has landed.
+const POLL_MS = 2000
+const MAX_POLLS = 20 // 40 s — the LLM call itself times out at 15 s
+
+function ExpandedRow({ incidentId, onChanged }) {
   const [detail, setDetail] = useState(null)
   const [error, setError] = useState(null)
+  const [actionError, setActionError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [gaveUp, setGaveUp] = useState(false)
+  const [round, setRound] = useState(0)
 
-  useEffect(() => {
-    let alive = true
-    ;(async () => {
-      try {
-        const d = await get(`/incidents/${incidentId}`)
-        if (alive) setDetail(d)
-      } catch (e) {
-        if (alive) setError(e)
-      }
-    })()
-    return () => { alive = false }
+  const load = useCallback(async () => {
+    setError(null)
+    try {
+      const d = await get(`/incidents/${incidentId}`)
+      setDetail(d)
+      return d
+    } catch (e) {
+      setError(e)
+      return null
+    }
   }, [incidentId])
 
-  if (error) return <div className="px-4 py-4"><ErrorState onRetry={() => setError(null)} /></div>
+  useEffect(() => { load() }, [load])
+  useEffect(() => { setGaveUp(false) }, [incidentId])
+
+  useEffect(() => {
+    if (!detail?.diagnosisPending) return undefined
+    let cancelled = false
+    let timer
+    let tries = 0
+    const tick = async () => {
+      const d = await load()
+      if (cancelled) return
+      tries += 1
+      if (!d?.diagnosisPending) return
+      if (tries < MAX_POLLS) timer = setTimeout(tick, POLL_MS)
+      else setGaveUp(true) // stop asking; the user can retry
+    }
+    timer = setTimeout(tick, POLL_MS)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [detail?.diagnosisPending, load, round])
+
+  // Ask the server for another attempt and start polling again.
+  const retryDiagnosis = () => {
+    setGaveUp(false)
+    setRound((r) => r + 1)
+  }
+
+  // After an action: re-read this row (status, events, remedies) and the list
+  // behind it (status pill, "suggested" column).
+  const refresh = useCallback(async () => {
+    await load()
+    onChanged()
+  }, [load, onChanged])
+
+  if (error) {
+    return (
+      <div className="px-4 py-4">
+        <ErrorState
+          title="Could not load this incident"
+          description={error.message || 'The server did not answer. Try again.'}
+          onRetry={load}
+        />
+      </div>
+    )
+  }
   if (!detail) return <div className="px-4 py-4"><Skeleton lines={4} /></div>
 
   const { incident, events, suggestion } = detail
   const diagnosis = incident.diagnosis
+
+  const toggleStatus = async () => {
+    setBusy(true)
+    setActionError(null)
+    try {
+      await post(`/incidents/${incident.id}/${incident.status === 'resolved' ? 'reopen' : 'resolve'}`)
+      await refresh()
+    } catch (e) {
+      setActionError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <div className="bg-slate-50/70 px-5 py-5 border-b border-slate-100 grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -144,32 +209,49 @@ function ExpandedRow({ incidentId, onClose, onChanged }) {
               </p>
             </>
           ) : (
-            <p className="text-sm text-slate-500">Diagnosis pending…</p>
+            <div className="text-sm text-slate-500" role="status">
+              <p>
+                {detail.diagnosisPending
+                  ? gaveUp
+                    ? 'Diagnosis is taking longer than usual.'
+                    : 'Diagnosis is being generated…'
+                  : 'No diagnosis was recorded.'}
+              </p>
+              {detail.diagnosisPending && gaveUp && (
+                <button className="btn-secondary text-xs mt-2" onClick={retryDiagnosis}>Retry</button>
+              )}
+            </div>
           )}
         </div>
 
-        <SuggestPanel incident={incident} suggestion={suggestion} onDone={onChanged} />
+        <SuggestPanel incident={incident} suggestion={suggestion} onDone={refresh} />
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-ink">
-              {incident.status === 'resolved' ? 'Resolved' : 'Still open?'}
-            </p>
-            <p className="text-xs text-slate-500">
-              {incident.status === 'resolved'
-                ? 'Closed by a human once the upstream fix landed.'
-                : 'Mark it resolved once the upstream fix has landed.'}
-            </p>
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-ink">
+                {incident.status === 'resolved' ? 'Resolved' : 'Still open?'}
+              </p>
+              <p className="text-xs text-slate-500">
+                {incident.status === 'resolved'
+                  ? 'Closed by a human once the upstream fix landed.'
+                  : 'Mark it resolved once the upstream fix has landed.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link className="btn-secondary text-xs" to={`/diff/${incident.id}`}>
+                Open full view
+              </Link>
+              <button
+                className={incident.status === 'resolved' ? 'btn-secondary text-xs' : 'btn-primary text-xs'}
+                onClick={toggleStatus}
+                disabled={busy}
+              >
+                {busy ? 'Saving…' : incident.status === 'resolved' ? 'Reopen' : 'Mark resolved'}
+              </button>
+            </div>
           </div>
-          <button
-            className={incident.status === 'resolved' ? 'btn-secondary text-xs' : 'btn-primary text-xs'}
-            onClick={async () => {
-              await post(`/incidents/${incident.id}/${incident.status === 'resolved' ? 'reopen' : 'resolve'}`)
-              onChanged()
-            }}
-          >
-            {incident.status === 'resolved' ? 'Reopen' : 'Mark resolved'}
-          </button>
+          {actionError && <p className="text-sm text-bad mt-2" role="alert">{actionError}</p>}
         </div>
       </div>
     </div>
@@ -261,6 +343,7 @@ export default function Incidents() {
           Status
           <select className="input-base rounded-lg border border-slate-300 py-1.5 px-2 text-sm" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="all">All</option>
+            <option value="unresolved">Unresolved</option>
             <option value="open">Open</option>
             <option value="diagnosing">Diagnosing</option>
             <option value="resolved">Resolved</option>

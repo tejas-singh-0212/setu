@@ -44,9 +44,16 @@ router.get('/', requireAuth, async (req, res, next) => {
       conds.push(`i.type = $${params.length}`)
     }
     if (status && status !== 'all') {
-      if (!STATUSES.includes(status)) return res.status(400).json({ error: 'Invalid status filter' })
-      params.push(status)
-      conds.push(`i.status = $${params.length}`)
+      if (status === 'unresolved') {
+        // Everything a human still has to deal with: open + diagnosing. The
+        // sidebar and /api/health count the same set.
+        conds.push(`i.status <> 'resolved'`)
+      } else if (!STATUSES.includes(status)) {
+        return res.status(400).json({ error: 'Invalid status filter' })
+      } else {
+        params.push(status)
+        conds.push(`i.status = $${params.length}`)
+      }
     }
     if (range !== 'all') {
       const days = range === '30d' ? 30 : range === '24h' ? 1 : 7
@@ -86,16 +93,13 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     if (!incRes.rows.length) return res.status(404).json({ error: 'Incident not found' })
     const incident = incRes.rows[0]
 
-    // Rules + LLM diagnosis when missing (never fails the request)
-    if (!incident.diagnosis || !incident.diagnosis.summary) {
-      try {
-        await diagnosisSvc.diagnose(incident)
-        const refreshed = await query(`SELECT * FROM incident WHERE id = $1`, [incident.id])
-        incident.diagnosis = refreshed.rows[0].diagnosis
-        incident.status = refreshed.rows[0].status
-      } catch (e) {
-        console.error('Diagnosis failed:', e.message)
-      }
+    // Rules + LLM diagnosis when missing — started in the background so the
+    // page opens straight away. The client polls while diagnosisPending is
+    // true; the rules summary is stored whatever happens to the LLM call, and
+    // a failure here never fails the request.
+    const diagnosisPending = !incident.diagnosis || !incident.diagnosis.summary
+    if (diagnosisPending) {
+      diagnosisSvc.diagnose(incident).catch((e) => console.error('Diagnosis failed:', e.message))
     }
 
     const events = await query(
@@ -144,7 +148,6 @@ router.get('/:id', requireAuth, async (req, res, next) => {
             id: ce.id,
             changeType: ce.change_type,
             detectedAt: toIso(ce.detected_at),
-            status: ce.status,
           },
           expected: oldV.rows[0] || null,
           detected: newV.rows[0] || null,
@@ -156,7 +159,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
 
         // Contract comparison only. The page reads the stored remedies
         // (Incident.suggestion) and asks for them through POST /:id/suggest,
-        // so opening a page never triggers an LLM call.
+        // so opening a page never triggers remedy generation.
       }
     }
 
@@ -177,6 +180,8 @@ router.get('/:id', requireAuth, async (req, res, next) => {
       })),
       // The stored remedies (null until POST /:id/suggest runs).
       suggestion: incident.suggestion ? suggestionsSvc.toDto(incident.suggestion) : null,
+      // True while the first diagnosis is being generated in the background.
+      diagnosisPending,
       // Read-only contract history for the drift context.
       drift,
     })
@@ -254,11 +259,26 @@ router.post('/:id/reopen', requireAuth, async (req, res, next) => {
        RETURNING i.id`,
       [req.params.id, req.session.userId]
     )
-    if (!rows.length) return res.status(404).json({ error: 'Incident is not resolved' })
+    if (!rows.length) {
+      // Not ours → 404 "not found" (never confirm that the id exists). Ours
+      // but still open → the caller asked for something there is nothing to do.
+      const own = await query(
+        `SELECT 1 FROM incident i JOIN monitor m ON m.id = i.monitor_id
+         WHERE i.id = $1 AND m.user_id = $2`,
+        [req.params.id, req.session.userId]
+      )
+      if (!own.rows.length) return res.status(404).json({ error: 'Incident not found' })
+      return res.status(404).json({ error: 'Incident is not resolved' })
+    }
     await query(
       `INSERT INTO incidentevent (incident_id, kind, actor, payload)
        VALUES ($1, 'reopened', $2, $3::jsonb)`,
       [req.params.id, req.session.userId, JSON.stringify({ by: 'user' })]
+    )
+    await query(
+      `INSERT INTO auditlog (entity_type, entity_id, action, actor, payload, user_id)
+       VALUES ('incident', $1, 'incident.reopen', $2, $3::jsonb, $4)`,
+      [req.params.id, req.session.userId, JSON.stringify({ status: 'open' }), req.session.userId]
     )
     const refreshed = await query(
       `SELECT i.*, m.name AS monitor_name FROM incident i JOIN monitor m ON m.id = i.monitor_id

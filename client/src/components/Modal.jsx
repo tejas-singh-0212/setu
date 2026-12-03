@@ -1,6 +1,6 @@
 // Modal — overlay modal primitive (ports v1 .overlay system)
 
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 
 export const Modal = ({ isOpen, onClose, title, children, footer }) => {
   const [open, setOpen] = useState(isOpen)
@@ -8,17 +8,17 @@ export const Modal = ({ isOpen, onClose, title, children, footer }) => {
   // Stay in sync with the parent (re-openable after close)
   useEffect(() => { setOpen(isOpen) }, [isOpen])
 
+  const handleClose = useCallback(() => {
+    setOpen(false)
+    onClose && onClose()
+  }, [onClose])
+
   useEffect(() => {
-    if (!open) return
+    if (!open) return undefined
     const onKey = (e) => { if (e.key === 'Escape') handleClose() }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleClose = () => {
-    setOpen(false)
-    onClose && onClose()
-  }
+  }, [open, handleClose])
 
   if (!open) return null
 

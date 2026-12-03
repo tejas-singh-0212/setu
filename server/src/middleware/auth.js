@@ -95,6 +95,9 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
         clientSecret: process.env.GOOGLE_CLIENT_SECRET,
         callbackURL: `${PUBLIC_BASE_URL}/api/auth/google/callback`,
         scope: ['profile', 'email'],
+        // CSRF protection for the login flow: a random `state` is stored in
+        // the session and must come back unchanged with the callback.
+        state: true,
       },
       async (accessToken, refreshToken, profile, done) => {
         try {
@@ -121,6 +124,7 @@ if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
         clientSecret: process.env.GITHUB_CLIENT_SECRET,
         callbackURL: `${PUBLIC_BASE_URL}/api/auth/github/callback`,
         scope: ['user:email'],
+        state: true, // see the Google strategy above
       },
       async (accessToken, refreshToken, profile, done) => {
         try {
@@ -163,6 +167,11 @@ function requireAuth(req, res, next) {
 // ---------- Auth helpers ----------
 
 async function loginUser(req, user) {
+  // A new session id for every login. Without this an id that was fixed
+  // before the login (session fixation) would stay valid afterwards.
+  await new Promise((resolve, reject) => {
+    req.session.regenerate((err) => (err ? reject(err) : resolve()))
+  })
   req.session.userId = user.id
   req.user = user // keep req.user consistent for the login request itself
 }

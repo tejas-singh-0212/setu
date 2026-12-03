@@ -22,6 +22,12 @@ process.on('unhandledRejection', (reason) => {
 })
 
 // ---------- Middleware ----------
+// Behind a TLS-terminating proxy the request reaches Express over plain HTTP
+// with X-Forwarded-Proto: https. Trusting that one hop lets express-session mark
+// the cookie Secure in the deployed setup ("auto"), while plain-HTTP local
+// development keeps working.
+app.set('trust proxy', 1)
+
 app.use(express.json())
 
 // CORS — dev (Vite on 5173) and single-origin (4000) both allowed with cookies
@@ -52,7 +58,9 @@ app.use(
     secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
-    cookie: { maxAge: 24 * 60 * 60 * 1000, sameSite: 'lax' }, // 1 day
+    // 'auto' → Secure whenever the request is HTTPS (directly or through the
+    // trusted proxy), so the session id never travels over cleartext in prod.
+    cookie: { maxAge: 24 * 60 * 60 * 1000, sameSite: 'lax', secure: 'auto' }, // 1 day
   })
 )
 
