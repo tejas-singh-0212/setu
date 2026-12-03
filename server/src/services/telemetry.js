@@ -1,6 +1,7 @@
 // Telemetry service (Part 3) — percentile/curve builders (pure) + a loader over probe rows.
 
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const { getAll } = require('./settings')
 
 const RANGES = {
@@ -150,7 +151,7 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
     curve: buildCurve(probes, fromMs, toMs, thresholdMs),
     slowCalls: slowRes.rows.map((r) => ({
       id: r.id,
-      at: r.at,
+      at: toIso(r.at),
       latencyMs: r.latency_ms,
       statusCode: r.status_code,
       ok: r.ok,

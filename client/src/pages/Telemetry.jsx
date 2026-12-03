@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState, Overlay } from '../components'
 import { get, post } from '../lib/api'
+import { formatTime, parseTime } from '../lib/time'
 
 const RANGES = ['1h', '6h', '24h', '7d']
 
@@ -11,7 +12,7 @@ const fmtMs = (n) => (n === null || n === undefined ? '—' : `${Number(n).toLoc
 const fmtPct = (n) => (n === null || n === undefined ? '—' : `${n}%`)
 
 function fmtTime(iso, range) {
-  const d = new Date(iso)
+  const d = parseTime(iso)
   if (range === '7d') return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
@@ -465,7 +466,7 @@ export default function Telemetry() {
                     const open = expanded === c.id
                     return [
                       <tr key={c.id} className={failed ? 'bg-bad/5' : ''}>
-                        <td className="font-mono">{new Date(c.at).toLocaleString()}</td>
+                        <td className="font-mono">{formatTime(c.at)}</td>
                         <td>{c.monitorName}</td>
                         <td className="font-mono text-muted max-w-xs truncate" title={c.url}>{c.url}</td>
                         <td className={`font-mono font-semibold ${c.latencyMs > threshold ? 'text-bad' : 'text-warn'}`}>{fmtMs(c.latencyMs)}</td>

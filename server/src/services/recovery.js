@@ -3,6 +3,7 @@
 // Config actions only: timeout | retry | cache | transform | mapping_rollback.
 
 const { query, pool } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const settingsSvc = require('./settings')
 
 const KINDS = ['timeout', 'retry', 'cache', 'transform', 'mapping_rollback']
@@ -497,7 +498,7 @@ function toDto(r) {
     status: r.status,
     proposedBy: r.proposed_by,
     approvedBy: r.approved_by,
-    executedAt: r.executed_at,
+    executedAt: toIso(r.executed_at),
     postCheckOk: r.post_check_ok,
   }
 }

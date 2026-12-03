@@ -5,11 +5,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Pill, Skeleton, ErrorState, Overlay } from '../components'
 import { get, post } from '../lib/api'
+import { formatTime, timeValue } from '../lib/time'
 
 const REPORT_RANGES = ['7d', '30d', '90d']
 const TYPE_PILL = { drift: 'bad', latency: 'warn', error: 'bad', dependency: 'warn' }
 
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—')
+const fmtDate = (iso) =>
+  formatTime(iso, '—', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 const fmtMinutes = (m) => (m === null || m === undefined ? '—' : `${m}m`)
 const fieldsOf = (v) => {
   const f = v?.schema?.fields
@@ -506,7 +508,7 @@ export default function History() {
     if (!current) return null
     const prev = data.versions
       .filter((v) => v.monitorId === current.monitorId && v.status !== 'expected')
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0]
+      .sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))[0]
     return prev ? { target: prev, current } : null
   }, [data])
 

@@ -3,6 +3,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const diagnosisSvc = require('../services/diagnosis')
 const recoverySvc = require('../services/recovery')
 const ragPipeline = require('../services/ragPipeline')
@@ -37,8 +38,8 @@ function toDto(r) {
     probableCause: r.probable_cause,
     status: r.status,
     diagnosis: r.diagnosis,
-    openedAt: r.opened_at,
-    closedAt: r.closed_at,
+    openedAt: toIso(r.opened_at),
+    closedAt: toIso(r.closed_at),
   }
 }
 
@@ -132,7 +133,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
 
       if (!change.rows.length) {
         change = await query(
-          `SELECT * FROM changeevent WHERE monitor_id = $1 AND detected_at <= $2::timestamp + INTERVAL '5 minutes'
+          `SELECT * FROM changeevent WHERE monitor_id = $1 AND detected_at <= $2::timestamptz + INTERVAL '5 minutes'
            ORDER BY detected_at DESC LIMIT 1`,
           [incident.monitor_id, incident.opened_at]
         )
@@ -156,7 +157,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           change: {
             id: ce.id,
             changeType: ce.change_type,
-            detectedAt: ce.detected_at,
+            detectedAt: toIso(ce.detected_at),
             status: ce.status,
           },
           expected: oldV.rows[0] || null,
@@ -229,7 +230,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
       },
       events: events.rows.map((e) => ({
         id: e.id,
-        at: e.at,
+        at: toIso(e.at),
         kind: e.kind,
         actor: e.actor,
         payload: e.payload,

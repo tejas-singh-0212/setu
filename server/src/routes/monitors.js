@@ -1,4 +1,5 @@
 const router = require('express').Router()
+const { toIso } = require('../lib/time')
 const { requireAuth } = require('../middleware/auth')
 const monitorSvc = require('../services/monitors')
 const probeSvc = require('../services/probes')
@@ -19,8 +20,8 @@ function toDto(r) {
     cacheEnabled: r.cache_enabled,
     status: r.status,
     healthScore: r.health_score,
-    lastProbedAt: r.last_probed_at,
-    createdAt: r.created_at,
+    lastProbedAt: toIso(r.last_probed_at),
+    createdAt: toIso(r.created_at),
     lastLatencyMs: r.last_latency_ms ?? null,
     latency10mMs: r.latency_10m_ms ?? null,
     openIncidents: r.open_incidents ?? 0,

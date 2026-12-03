@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Skeleton, EmptyState, ErrorState, Pill } from '../components'
 import { get, patch } from '../lib/api'
+import { timeAgo } from '../lib/time'
 
 const FILTERS = [
   { key: 'all', label: 'ALL' },
@@ -13,18 +14,6 @@ const FILTERS = [
 
 const SEVERITY_PILL = { high: 'bad', medium: 'warn', low: 'warn', ok: 'ok' }
 
-function timeAgo(iso) {
-  if (!iso) return '—'
-  const diff = Date.now() - new Date(iso).getTime()
-  const units = [['d', 86400000], ['h', 3600000], ['m', 60000], ['s', 1000]]
-  for (const [u, ms] of units) {
-    if (diff >= ms) {
-      const n = Math.floor(diff / ms)
-      return `${n}${u} ago`
-    }
-  }
-  return 'just now'
-}
 
 // STATUS cell: derive from the monitor's open incidents (canonical story)
 function statusOf(row, incidents) {

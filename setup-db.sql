@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS "User" (
   avatar_url VARCHAR(500),
   provider VARCHAR(50),
   provider_id VARCHAR(255),
-  created_at TIMESTAMP DEFAULT NOW()
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS Monitor (
@@ -72,14 +72,14 @@ CREATE TABLE IF NOT EXISTS Monitor (
   cache_enabled BOOLEAN DEFAULT false,
   status monitor_status DEFAULT 'active',
   health_score INTEGER DEFAULT 100,
-  last_probed_at TIMESTAMP,
-  created_at TIMESTAMP DEFAULT NOW()
+  last_probed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS Probe (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   monitor_id UUID REFERENCES Monitor(id) ON DELETE CASCADE,
-  at TIMESTAMP DEFAULT NOW(),
+  at TIMESTAMPTZ DEFAULT NOW(),
   ok BOOLEAN DEFAULT true,
   status_code INTEGER,
   latency_ms INTEGER,
@@ -100,15 +100,15 @@ CREATE TABLE IF NOT EXISTS Incident (
   probable_cause TEXT,
   status incident_status DEFAULT 'open',
   diagnosis JSONB,
-  opened_at TIMESTAMP DEFAULT NOW(),
-  closed_at TIMESTAMP
+  opened_at TIMESTAMPTZ DEFAULT NOW(),
+  closed_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_incident_monitor_status ON Incident (monitor_id, status);
 
 CREATE TABLE IF NOT EXISTS IncidentEvent (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   incident_id UUID REFERENCES Incident(id) ON DELETE CASCADE,
-  at TIMESTAMP DEFAULT NOW(),
+  at TIMESTAMPTZ DEFAULT NOW(),
   kind VARCHAR(50) NOT NULL,
   actor VARCHAR(255),
   payload JSONB
@@ -122,17 +122,17 @@ CREATE TABLE IF NOT EXISTS RecoveryAction (
   status recovery_action_status DEFAULT 'pending',
   proposed_by VARCHAR(255),
   approved_by VARCHAR(255),
-  executed_at TIMESTAMP,
+  executed_at TIMESTAMPTZ,
   post_check_ok BOOLEAN
 );
 
 CREATE TABLE IF NOT EXISTS DependencyCheck (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   monitor_id UUID REFERENCES Monitor(id) ON DELETE CASCADE,
-  at TIMESTAMP DEFAULT NOW(),
+  at TIMESTAMPTZ DEFAULT NOW(),
   dns_ok BOOLEAN DEFAULT true,
   ssl_issuer VARCHAR(255),
-  ssl_expires_at TIMESTAMP,
+  ssl_expires_at TIMESTAMPTZ,
   ssl_days_left INTEGER,
   upstream_hosts JSONB DEFAULT '{}'::jsonb,
   rate_limited BOOLEAN DEFAULT false
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS Recommendation (
   action JSONB DEFAULT '{}'::jsonb,
   source VARCHAR(50) DEFAULT 'telemetry',
   status VARCHAR(50) DEFAULT 'open',
-  created_at TIMESTAMP DEFAULT NOW()
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 -- Upgrade older DBs: recommendations were global rows shared by every account.
 ALTER TABLE Recommendation ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES "User"(id) ON DELETE CASCADE;
@@ -162,7 +162,7 @@ CREATE TABLE IF NOT EXISTS SchemaVersion (
   version VARCHAR(100) NOT NULL,
   schema_json JSONB NOT NULL,
   status VARCHAR(50) DEFAULT 'expected',
-  created_at TIMESTAMP DEFAULT NOW()
+  created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS ChangeEvent (
@@ -171,7 +171,7 @@ CREATE TABLE IF NOT EXISTS ChangeEvent (
   old_schema_id UUID REFERENCES SchemaVersion(id),
   new_schema_id UUID REFERENCES SchemaVersion(id),
   change_type change_type NOT NULL,
-  detected_at TIMESTAMP DEFAULT NOW(),
+  detected_at TIMESTAMPTZ DEFAULT NOW(),
   status VARCHAR(50) DEFAULT 'open'
 );
 
@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS MappingFix (
   fix_code TEXT,
   proposed_by VARCHAR(255),
   approved_by VARCHAR(255),
-  approved_at TIMESTAMP,
+  approved_at TIMESTAMPTZ,
   status VARCHAR(50) DEFAULT 'pending'
 );
 
@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS AuditLog (
   entity_id UUID NOT NULL,
   action VARCHAR(50) NOT NULL,
   actor VARCHAR(255),
-  timestamp TIMESTAMP DEFAULT NOW(),
+  timestamp TIMESTAMPTZ DEFAULT NOW(),
   payload JSONB
 );
 -- Audit rows belong to the owner of the entity they describe (history page is per user).
@@ -230,7 +230,7 @@ UPDATE Embedding e SET user_id = m.user_id
 CREATE TABLE IF NOT EXISTS Setting (
   key VARCHAR(100) NOT NULL,
   value JSONB NOT NULL,
-  updated_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
   user_id UUID REFERENCES "User"(id) ON DELETE CASCADE
 );
 -- Upgrade older DBs: settings were one global row per key; scope them per user.
@@ -392,3 +392,125 @@ INSERT INTO AuditLog (id, entity_type, entity_id, action, actor, payload, user_i
 ON CONFLICT (id) DO NOTHING;
 
 SELECT 'Setu schema + seed complete' AS result;
+
+-- ---------- Timezone migration (idempotent) ----------
+-- App timestamps are stored as UTC wall-clock inside plain TIMESTAMP columns.
+-- Convert to TIMESTAMPTZ while declaring the old values as UTC, so no row
+-- shifts. Re-running is a no-op: the guard checks the column type first.
+--
+-- NOTE: information_schema.columns.table_name keeps the catalog spelling —
+-- unquoted DDL folds to lowercase, quoted identifiers keep their case — so the
+-- guard compares case-insensitively.
+
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('User') AND column_name = 'created_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE "User" ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Monitor') AND column_name = 'last_probed_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Monitor ALTER COLUMN last_probed_at TYPE TIMESTAMPTZ USING last_probed_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Monitor') AND column_name = 'created_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Monitor ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Probe') AND column_name = 'at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Probe ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Incident') AND column_name = 'opened_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Incident ALTER COLUMN opened_at TYPE TIMESTAMPTZ USING opened_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Incident') AND column_name = 'closed_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Incident ALTER COLUMN closed_at TYPE TIMESTAMPTZ USING closed_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('IncidentEvent') AND column_name = 'at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE IncidentEvent ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('RecoveryAction') AND column_name = 'executed_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE RecoveryAction ALTER COLUMN executed_at TYPE TIMESTAMPTZ USING executed_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('DependencyCheck') AND column_name = 'at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE DependencyCheck ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('DependencyCheck') AND column_name = 'ssl_expires_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE DependencyCheck ALTER COLUMN ssl_expires_at TYPE TIMESTAMPTZ USING ssl_expires_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Recommendation') AND column_name = 'created_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Recommendation ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('SchemaVersion') AND column_name = 'created_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE SchemaVersion ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('ChangeEvent') AND column_name = 'detected_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE ChangeEvent ALTER COLUMN detected_at TYPE TIMESTAMPTZ USING detected_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('MappingFix') AND column_name = 'approved_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE MappingFix ALTER COLUMN approved_at TYPE TIMESTAMPTZ USING approved_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('AuditLog') AND column_name = 'timestamp'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE AuditLog ALTER COLUMN timestamp TYPE TIMESTAMPTZ USING timestamp AT TIME ZONE 'UTC';
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND lower(table_name) = lower('Setting') AND column_name = 'updated_at'
+               AND data_type = 'timestamp without time zone') THEN
+    ALTER TABLE Setting ALTER COLUMN updated_at TYPE TIMESTAMPTZ USING updated_at AT TIME ZONE 'UTC';
+  END IF;
+END $$;

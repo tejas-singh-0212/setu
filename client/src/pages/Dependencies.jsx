@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState } from '../components'
 import { get, post } from '../lib/api'
+import { formatTime } from '../lib/time'
 
 const hostOf = (url) => {
   try {
@@ -156,7 +157,7 @@ export default function Dependencies() {
                     <td>
                       <p className="font-semibold text-ink">{c.monitorName}</p>
                       <p className="text-xs text-muted">
-                        {c.at ? `Checked ${new Date(c.at).toLocaleString()}` : 'Never checked'}
+                        {c.at ? `Checked ${formatTime(c.at)}` : 'Never checked'}
                       </p>
                     </td>
                     <td>

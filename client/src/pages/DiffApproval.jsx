@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { AppLayout, Skeleton, ErrorState, Pill, Overlay } from '../components'
 import { get, post } from '../lib/api'
+import { formatTime } from '../lib/time'
 
 // ---------- helpers ----------
 
@@ -259,7 +260,7 @@ export default function DiffApproval() {
           </p>
         </div>
         <div className="text-right text-xs text-slate-400">
-          <p>{new Date(incident.openedAt).toLocaleString()}</p>
+          <p>{formatTime(incident.openedAt)}</p>
           <p className="mt-1">{actions.length ? `${actions.length} recovery attempt(s)` : 'no recovery attempted yet'}</p>
         </div>
       </div>
@@ -316,7 +317,7 @@ export default function DiffApproval() {
             </table>
           </div>
           <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-500">
-            {drift?.change ? `Change detected ${new Date(drift.change.detectedAt).toLocaleString()} · ${drift.change.changeType}` : 'No recorded change event'}
+            {drift?.change ? `Change detected ${formatTime(drift.change.detectedAt)} · ${drift.change.changeType}` : 'No recorded change event'}
             {drift?.mappingFixes?.length ? ` · mapping fix: ${drift.mappingFixes[0].fix_code}` : ''}
           </div>
         </section>

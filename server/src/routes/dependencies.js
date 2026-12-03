@@ -3,6 +3,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const checks = require('../services/checks')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -14,10 +15,10 @@ function toDto(r) {
     monitorName: r.monitor_name,
     monitorType: r.monitor_type,
     url: r.url,
-    at: r.at,
+    at: toIso(r.at),
     dnsOk: r.dns_ok,
     sslIssuer: r.ssl_issuer,
-    sslExpiresAt: r.ssl_expires_at,
+    sslExpiresAt: toIso(r.ssl_expires_at),
     sslDaysLeft: r.ssl_days_left,
     upstreamHosts: r.upstream_hosts?.hosts || [],
     rateLimited: r.rate_limited,

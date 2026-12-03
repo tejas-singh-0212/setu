@@ -2,6 +2,7 @@
 
 const router = require('express').Router()
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const { requireAuth } = require('../middleware/auth')
 
 const TIME_UNITS = [
@@ -101,7 +102,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       probableCause: r.probable_cause,
       monitorId: r.monitor_id,
       monitorName: r.monitor_name,
-      openedAt: r.opened_at,
+      openedAt: toIso(r.opened_at),
       time: timeAgo(r.opened_at),
       kind: 'incident',
     }))
@@ -117,7 +118,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         probableCause: null,
         monitorId: resolved.monitor_id,
         monitorName: resolved.monitor_name,
-        openedAt: resolved.closed_at,
+        openedAt: toIso(resolved.closed_at),
         time: timeAgo(resolved.closed_at),
         kind: 'recovery',
       })

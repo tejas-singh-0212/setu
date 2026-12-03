@@ -3,6 +3,7 @@
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
 const { query, pool } = require('../lib/db')
+const { toIso } = require('../lib/time')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -43,10 +44,10 @@ router.get('/', requireAuth, async (req, res, next) => {
         version: r.version,
         schema: r.schema_json,
         status: r.status,
-        createdAt: r.created_at,
+        createdAt: toIso(r.created_at),
         changeCount: r.change_count,
         changeTypes: r.change_types || [],
-        lastDetectedAt: r.last_detected_at,
+        lastDetectedAt: toIso(r.last_detected_at),
       })),
       audit: audit.rows.map((r) => ({
         id: r.id,
@@ -55,7 +56,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         action: r.action,
         actor: r.actor,
         actorName: r.actor_name,
-        timestamp: r.timestamp,
+        timestamp: toIso(r.timestamp),
         payload: r.payload,
       })),
     })

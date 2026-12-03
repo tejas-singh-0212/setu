@@ -5,6 +5,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, Skeleton, EmptyState, ErrorState, Pill, Modal } from '../components'
 import { get, post } from '../lib/api'
+import { formatTime, timeValue } from '../lib/time'
 
 const TYPE_VARIANT = { drift: 'bad', latency: 'warn', error: 'bad', dependency: 'warn' }
 const STATUS_VARIANT = { open: 'bad', diagnosing: 'warn', recovering: 'warn', resolved: 'ok', failed: 'bad' }
@@ -16,7 +17,7 @@ const KIND_OPTIONS = [
 ]
 
 const fmtTime = (iso) =>
-  new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  formatTime(iso, '—', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const EVENT_LABEL = {
   detected: 'Detected',
@@ -31,7 +32,7 @@ const EVENT_LABEL = {
 
 function Timeline({ events }) {
   const order = ['detected', 'diagnosis', 'proposed', 'approved', 'executed', 'postcheck', 'rejected', 'note']
-  const sorted = [...events].sort((a, b) => new Date(a.at) - new Date(b.at))
+  const sorted = [...events].sort((a, b) => timeValue(a.at) - timeValue(b.at))
   return (
     <ol className="relative border-l-2 border-slate-100 ml-2 space-y-4 py-1">
       {sorted.map((e) => (
