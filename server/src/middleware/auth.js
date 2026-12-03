@@ -8,12 +8,13 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy
 const GitHubStrategy = require('passport-github2').Strategy
 const { randomUUID } = require('crypto')
 const { pool } = require('../lib/db')
+const { normalizeOrigin } = require('../lib/urls')
 
 const DEMO_EMAIL = 'sarah.chen@example.com'
 
 // OAuth callbacks are ABSOLUTE so exactly one redirect URI per provider works
 // from any dev host (Vite on :5173 or single-origin on :4000).
-const PUBLIC_BASE_URL = process.env.PUBLIC_BASE_URL || 'http://localhost:4000'
+const PUBLIC_BASE_URL = normalizeOrigin(process.env.PUBLIC_BASE_URL, 'http://localhost:4000')
 
 async function findOrCreateUser(profile) {
   // Prefer a real email; fall back to a stable provider-scoped address

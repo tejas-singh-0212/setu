@@ -2,9 +2,10 @@ const { query } = require('../lib/db')
 const router = require('express').Router()
 const passport = require('passport')
 const authMiddleware = require('../middleware/auth')
+const { normalizeOrigin } = require('../lib/urls')
 
 // Where the app lives after login (single-origin :4000 or the Vite dev server).
-const CLIENT = process.env.CLIENT_URL || 'http://localhost:4000'
+const CLIENT = normalizeOrigin(process.env.CLIENT_URL, 'http://localhost:4000')
 const DASHBOARD = `${CLIENT}/dashboard`
 
 // Login entry point. A custom callback is required because:
