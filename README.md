@@ -83,8 +83,8 @@ All of them live in `server/.env`; `server/.env.example` is the template.
 | `GROQ_API_KEY` | no | Turns on the LLM narrative and remedies; empty falls back to rules |
 | `GROQ_MODEL` | no | Defaults to `openai/gpt-oss-120b` |
 | `GROQ_API_URL` | no | Defaults to `https://api.groq.com/openai/v1` |
-| `CLIENT_URL` | no | Where users land after login (`http://localhost:5173`) |
-| `PUBLIC_BASE_URL` | no | Base for OAuth callbacks (`http://localhost:4000`) |
+| `CLIENT_URL` | no | Frontend origin; where users land after login (`http://localhost:5173`) |
+| `PUBLIC_BASE_URL` | no | Origin the OAuth callback URL is built on — the frontend origin when it proxies `/api` (`http://localhost:4000`) |
 | `PORT` | no | Backend port, default `4000` |
 
 Only `DATABASE_URL` is really needed. With no OAuth and no Groq key the app still works end to end; diagnosis and remedies come from the built-in rules.
@@ -122,6 +122,7 @@ cd client && npm run build   # production build
 |---|---|
 | `DATABASE_URL environment variable is not defined` | Create `server/.env` from the example |
 | Login loops back to `/login` | Check `CLIENT_URL` and the OAuth callback URLs |
+| `redirect_uri_mismatch` from Google or GitHub | The provider must list exactly `<PUBLIC_BASE_URL>/api/auth/<provider>/callback`; a trailing slash on the variable used to turn that into `//api/...` |
 | Remedy cards say **Rules** | No `GROQ_API_KEY`, or the Groq call failed. The reason is shown on the incident page |
 | `Too many remedy generations` | Regeneration is rate-limited per incident and per user; wait a few minutes |
 | `Blocked request to private or metadata address` | The target or a redirect points at a private IP, which is refused by design |

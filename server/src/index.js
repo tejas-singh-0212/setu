@@ -9,6 +9,7 @@ const cors = require('cors')
 const session = require('express-session')
 const connectPgSession = require('connect-pg-simple')(session)
 const { pool } = require('./lib/db')
+const { normalizeOrigin } = require('./lib/urls')
 const passport = require('passport')
 const errorHandler = require('./middleware/errorHandler')
 
@@ -32,7 +33,9 @@ app.use(express.json())
 
 // CORS — dev (Vite on 5173) and single-origin (4000) both allowed with cookies
 const origins = new Set(
-  [process.env.CLIENT_URL, 'http://localhost:5173', 'http://localhost:4000'].filter(Boolean)
+  [process.env.CLIENT_URL, 'http://localhost:5173', 'http://localhost:4000']
+    .filter(Boolean)
+    .map((origin) => normalizeOrigin(origin, origin))
 )
 app.use(
   cors({
