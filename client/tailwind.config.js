@@ -51,7 +51,8 @@ module.exports = {
         // Work Sans is the product font (same as the website); Cutive Mono for small captions.
         sans: ['"Work Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
         inter: ['"Work Sans"', 'sans-serif'], // legacy name kept so old class names still resolve
-        mono: ['"Cutive Mono"', '"Courier New"', 'ui-monospace', 'monospace'],
+        // font-mono stays a compact code font (URLs, ids); the typewriter face is only for captions.
+        caption: ['"Cutive Mono"', '"Courier New"', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
         card: '0 1px 0 rgb(255 255 255 / 0.02)',
