@@ -41,7 +41,7 @@ function CoverageCard({ coverage }) {
       <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center">
         <p className="text-sm font-semibold text-ink">No incidents in this range</p>
         <p className="text-xs text-muted mt-1.5 max-w-md mx-auto">
-          When an incident opens, Setu can attach a suggested fix. Coverage appears here for the selected range.
+          When an incident opens, Setu can attach suggested remedies. Coverage appears here for the selected range.
         </p>
       </div>
     )
@@ -51,7 +51,7 @@ function CoverageCard({ coverage }) {
       <div className="flex items-baseline gap-3">
         <p className="text-3xl font-bold text-ink">{pct}%</p>
         <p className="text-sm text-muted">
-          {coverage.withSuggestion} of {total} incident{total === 1 ? '' : 's'} have a suggested fix
+          {coverage.withSuggestion} of {total} incident{total === 1 ? '' : 's'} have suggested remedies
         </p>
       </div>
       <div className="mt-3 h-2.5 rounded-full bg-slate-100 overflow-hidden" role="img" aria-label={`${pct}% of incidents have a suggested fix`}>
@@ -62,7 +62,7 @@ function CoverageCard({ coverage }) {
         <Pill variant="neutral">{coverage.withSuggestion - coverage.fromLlm} from rules</Pill>
       </div>
       <p className="text-xs text-muted mt-3">
-        Suggestions are advice only — Setu never applies a fix to the upstream.
+        Remedies are advice only — Setu never applies a fix to the upstream.
       </p>
     </div>
   )
@@ -215,8 +215,11 @@ function ReportsPanel() {
                         <td className="max-w-[260px]">
                           {h.suggestedFix ? (
                             <>
-                              <span className="text-ink">{h.suggestedFix.title}</span>
-                              <span className="text-xs text-muted"> · {h.suggestedFix.source === 'llm' ? 'LLM' : 'rules'}</span>
+                              <span className="text-ink">{h.suggestedFix.title || '—'}</span>
+                              <span className="text-xs text-muted">
+                                {' · '}{h.suggestedFix.source === 'llm' ? 'LLM' : 'rules'}
+                                {h.suggestedFix.count > 1 ? ` · +${h.suggestedFix.count - 1} more` : ''}
+                              </span>
                             </>
                           ) : (
                             <span className="text-muted">—</span>

@@ -8,8 +8,8 @@ process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://unused'
 
 const settings = require('../src/services/settings')
 
-test('defaults no longer carry recovery-era keys', () => {
-  for (const key of ['requireApproval', 'dryRunDefault', 'maxRecoveryPerHour']) {
+test('defaults no longer carry recovery-era or RAG keys', () => {
+  for (const key of ['requireApproval', 'dryRunDefault', 'maxRecoveryPerHour', 'ragEnabled']) {
     assert.ok(!(key in settings.DEFAULTS), `${key} should not be a default`)
     assert.ok(!(key in settings.WRITABLE), `${key} should not be writable`)
     assert.ok(!settings.LOCKED.includes(key), `${key} should not be locked`)
@@ -23,7 +23,6 @@ test('valid values pass', () => {
       latencyThresholdMs: 1500,
       consecutiveSlow: 4,
       probeIntervalDefault: 30,
-      ragEnabled: false,
     }),
     { errors: [] }
   )
@@ -34,7 +33,7 @@ test('unknown and out-of-range keys are rejected with a reason', () => {
   assert.match(settings.validate({ latencyThresholdMs: 50 }).errors[0], /Invalid value/)
   assert.match(settings.validate({ consecutiveSlow: 0 }).errors[0], /Invalid value/)
   assert.match(settings.validate({ probeIntervalDefault: 45 }).errors[0], /Invalid value/)
-  assert.match(settings.validate({ ragEnabled: 'yes' }).errors[0], /Invalid value/)
+  assert.match(settings.validate({ ragEnabled: true }).errors[0], /not a writable setting/)
   assert.match(settings.validate({}).errors[0], /No settings provided/)
   assert.match(settings.validate([]).errors[0], /JSON object/)
   assert.match(settings.validate(null).errors[0], /JSON object/)

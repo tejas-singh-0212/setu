@@ -8,7 +8,6 @@ const DEFAULTS = {
   latencyThresholdMs: 1000,
   consecutiveSlow: 3,
   probeIntervalDefault: 60,
-  ragEnabled: true,
 }
 
 // Keys that PUT /api/settings may change, with their validators.
@@ -16,7 +15,6 @@ const WRITABLE = {
   latencyThresholdMs: (v) => Number.isInteger(v) && v >= 100 && v <= 10000,
   consecutiveSlow: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
   probeIntervalDefault: (v) => [30, 60, 120, 300].includes(v),
-  ragEnabled: (v) => typeof v === 'boolean',
 }
 
 // Nothing is locked any more: the recovery-era keys (requireApproval,
@@ -31,7 +29,9 @@ async function getAll(userId) {
   const out = { ...DEFAULTS }
   if (!userId) return out
   const { rows } = await query('SELECT key, value FROM setting WHERE user_id = $1', [userId])
-  for (const r of rows) out[r.key] = r.value
+  // Only known keys leave this function. A row for a retired setting (one an
+  // older release wrote) stays in the table but no longer reaches the client.
+  for (const r of rows) if (r.key in DEFAULTS) out[r.key] = r.value
   return out
 }
 

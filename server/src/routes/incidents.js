@@ -86,7 +86,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     if (!incRes.rows.length) return res.status(404).json({ error: 'Incident not found' })
     const incident = incRes.rows[0]
 
-    // Rules + RAG + LLM diagnosis when missing (never fails the request)
+    // Rules + LLM diagnosis when missing (never fails the request)
     if (!incident.diagnosis || !incident.diagnosis.summary) {
       try {
         await diagnosisSvc.diagnose(incident)
@@ -154,11 +154,9 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           changes: Array.isArray(detectedEvent?.payload?.changes) ? detectedEvent.payload.changes : null,
         }
 
-        // Contract comparison only. The RAG pipeline's own fix suggestion is
-        // NOT called here any more: the drift page reads the one stored
-        // suggestion (Incident.suggestion) via POST /:id/suggest, so opening a
-        // page never triggers an LLM call. Wiring the pipeline into that
-        // endpoint is a separate, deferred task — see services/fixSuggestions.
+        // Contract comparison only. The page reads the stored remedies
+        // (Incident.suggestion) and asks for them through POST /:id/suggest,
+        // so opening a page never triggers an LLM call.
       }
     }
 
@@ -177,7 +175,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
         actor: e.actor,
         payload: e.payload,
       })),
-      // The stored tentative fix (null until POST /:id/suggest runs).
+      // The stored remedies (null until POST /:id/suggest runs).
       suggestion: incident.suggestion ? suggestionsSvc.toDto(incident.suggestion) : null,
       // Read-only contract history for the drift context.
       drift,
@@ -185,9 +183,10 @@ router.get('/:id', requireAuth, async (req, res, next) => {
   } catch (e) { next(e) }
 })
 
-// POST /:id/suggest — generate (or regenerate) the tentative fix for this incident.
-// One LLM call, stored on the incident. Nothing is executed: Setu cannot read or
-// modify the upstream codebase, so the output is advice for the owning team.
+// POST /:id/suggest — generate (or regenerate) the 3 suggested remedies for
+// this incident. One LLM call, stored on the incident. Nothing is executed:
+// Setu cannot read or modify the upstream codebase, so the output is advice
+// for the owning team. Regeneration is rate-limited (429 when exceeded).
 router.post('/:id/suggest', requireAuth, async (req, res, next) => {
   try {
     if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Incident not found' })
@@ -196,6 +195,7 @@ router.post('/:id/suggest', requireAuth, async (req, res, next) => {
     res.json({ suggestion })
   } catch (e) {
     if (e.status === 404) return res.status(404).json({ error: 'Incident not found' })
+    if (e.status === 429) return res.status(429).json({ error: e.message })
     next(e)
   }
 })
