@@ -542,6 +542,9 @@ function fallbackRemedies(incident, drift) {
 
 // Regeneration is explicit and rate-limited: each call spends tokens, and the
 // result is the same shape every time, so there is no reason to allow bursts.
+// Two counters enforce the same window: the in-memory one is atomic inside the
+// process (two concurrent requests cannot both pass), the count of stored
+// 'suggested' events survives a restart.
 const RATE_WINDOW_MS = 10 * 60 * 1000
 const RATE_PER_INCIDENT = 5
 const RATE_PER_USER = 20
@@ -558,6 +561,22 @@ function allow(key, limit) {
     for (const [k, v] of recentCalls) if (!v.length) recentCalls.delete(k)
   }
   return true
+}
+
+// Generations this incident / this user already have in the window, counted
+// from the event trail (one 'suggested' event per stored set).
+async function storedCalls(incidentId, userId) {
+  const { rows } = await query(
+    `SELECT COUNT(*) FILTER (WHERE e.incident_id = $1)::int AS per_incident,
+            COUNT(*)::int AS per_user
+     FROM incidentevent e
+     JOIN incident i ON i.id = e.incident_id
+     JOIN monitor m ON m.id = i.monitor_id
+     WHERE m.user_id = $2 AND e.kind = 'suggested'
+       AND e.at >= NOW() - make_interval(secs => $3)`,
+    [incidentId, userId, RATE_WINDOW_MS / 1000]
+  )
+  return rows[0]
 }
 
 // suggest(incidentId, userId, { force }) → stored remedies
@@ -578,12 +597,21 @@ async function suggest(incidentId, userId, { force = false } = {}) {
   }
   const incident = rows[0]
 
-  if (incident.suggestion && !force) return toDto(incident.suggestion, `GET /api/incidents/${incidentId}`)
+  if (incident.suggestion && !force) return toDto(incident.suggestion)
 
-  if (!allow(`incident:${incidentId}`, RATE_PER_INCIDENT) || !allow(`user:${userId}`, RATE_PER_USER)) {
+  const tooMany = () => {
     const e = new Error('Too many remedy generations — wait a few minutes before regenerating')
     e.status = 429
-    throw e
+    return e
+  }
+  // Persisted count first (it never changes when a request is refused), then
+  // the in-memory guard that is atomic inside this process.
+  const stored = await storedCalls(incidentId, userId)
+  if (stored.per_incident >= RATE_PER_INCIDENT || stored.per_user >= RATE_PER_USER) {
+    throw tooMany()
+  }
+  if (!allow(`incident:${incidentId}`, RATE_PER_INCIDENT) || !allow(`user:${userId}`, RATE_PER_USER)) {
+    throw tooMany()
   }
 
   // Drift context — both contracts, so the model can name real fields.
@@ -676,7 +704,7 @@ async function suggest(incidentId, userId, { force = false } = {}) {
      VALUES ($1, 'suggested', $2, $3::jsonb)`,
     [incidentId, source === 'llm' ? 'llm' : 'system', JSON.stringify({ source, count: suggestion.remedies.length })]
   )
-  return toDto(suggestion, `GET /api/incidents/${incidentId}`)
+  return toDto(suggestion)
 }
 
 // ---------- DTO ----------
@@ -712,7 +740,7 @@ function normalizeRemedy(r, index) {
   }
 }
 
-function toDto(s, links) {
+function toDto(s) {
   const isList = Array.isArray(s?.remedies)
   const list = isList ? s.remedies : s ? [s] : []
   const remedies = list.slice(0, MAX_REMEDIES).map(normalizeRemedy)
@@ -730,7 +758,6 @@ function toDto(s, links) {
     // Where the fix has to happen: the team that owns the upstream, not Setu.
     action: 'none',
     note: 'Suggested only — Setu cannot read or modify the upstream codebase.',
-    links: links || null,
   }
 }
 

@@ -7,9 +7,15 @@ const recSvc = require('../services/recommendations')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function send(res, next, fn) {
-  Promise.resolve(fn())
+  Promise.resolve()
+    .then(fn)
     .then((result) => res.json(result))
-    .catch((e) => res.status(e.status || 500).json({ error: e.message }))
+    .catch((e) => {
+      // Deliberate 4xx keep their message; everything else goes through the
+      // central handler, which never echoes a database error to the client.
+      if (e.status && e.status < 500) return res.status(e.status).json({ error: e.message })
+      next(e)
+    })
 }
 
 // GET /

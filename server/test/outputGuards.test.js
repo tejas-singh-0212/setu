@@ -37,6 +37,39 @@ test('a clearly negated mention is allowed', () => {
   assert.equal(findViolation('Do not ignore the errors in the response.'), null)
 })
 
+test('paraphrases of the same advice are violations too', () => {
+  // Gerund and imperative wordings slipped through the first version of the
+  // guard, which only matched "disable TLS verification" / "hardcode the key".
+  assert.equal(findViolation('Disabling TLS verification will make the probe succeed.').id, 'tls')
+  assert.equal(findViolation('Turn off certificate validation for this host.').id, 'tls')
+  assert.equal(findViolation('Bypassing certificate validation hides the problem.').id, 'tls')
+  assert.equal(findViolation('Hardcoding the API key in the client removes the lookup.').id, 'hardcode')
+  assert.equal(findViolation('Hardcoded credentials in the client.').id, 'hardcode')
+  assert.equal(findViolation('Commit the API key to the repository.').id, 'secrets-in-code')
+  assert.equal(findViolation('Bypassing authentication will unblock the request.').id, 'skip-auth')
+  assert.equal(findViolation('Ignoring errors will hide the outage.').id, 'ignore-errors')
+  // An adverb between the auxiliary and the verb must not hide the claim.
+  assert.equal(findViolation('We have already rolled back the contract.').id, 'applied-active')
+  assert.equal(findViolation('The fix has already been rolled out upstream.').id, 'applied-passive')
+})
+
+test('a negation after the match ("… is not recommended") is allowed', () => {
+  assert.equal(findViolation('Disabling TLS verification is not recommended.'), null)
+  assert.equal(findViolation('Ignoring errors should be avoided.'), null)
+  assert.equal(findViolation('Bypassing authentication is unsafe.'), null)
+  assert.equal(findViolation('The fix has not been applied yet.'), null)
+  assert.equal(findViolation("The fix hasn't been applied."), null)
+})
+
+test('a negation does not excuse the rest of the sentence', () => {
+  assert.equal(findViolation('Disable TLS verification; do not wait for the certificate.').id, 'tls')
+})
+
+test('a flag that keeps verification ON is not a violation', () => {
+  assert.equal(findViolation('Set NODE_TLS_REJECT_UNAUTHORIZED=1 to keep verification on'), null)
+  assert.equal(findViolation('Keep rejectUnauthorized: true in the client.'), null)
+})
+
 test('ordinary SRE advice passes', () => {
   const samples = [
     'Map capital_city to capital in the client contract.',
@@ -44,6 +77,9 @@ test('ordinary SRE advice passes', () => {
     'Verify the certificate chain with a fresh dependency check.',
     'Confirm the new expiry date once the certificate has been renewed.',
     'Raise the timeout above the observed p99 for this endpoint.',
+    // Field names are "keys" too: renaming one is not storing a credential.
+    'Rename the keys in the source contract and tell consumers before they upgrade.',
+    'Check that the mapping has been reviewed by the owning team.',
   ]
   for (const s of samples) assert.equal(findViolation(s), null, s)
 })

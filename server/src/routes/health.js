@@ -28,7 +28,7 @@ function timeAgo(iso) {
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const userId = req.session.userId
-    const [counts, openIncidents, avgHealth, avgResponse, depWarnings, recent, resolvedRes] = await Promise.all([
+    const [counts, openIncidents, avgHealth, avgResponse, p99, lastProbe, depWarnings, recent, resolvedRes] = await Promise.all([
       query(
         `SELECT COUNT(*)::int AS total,
                 COUNT(*) FILTER (WHERE type = 'api')::int AS api,
@@ -51,6 +51,16 @@ router.get('/', requireAuth, async (req, res, next) => {
         `SELECT COALESCE(AVG(p.latency_ms), 0)::int AS avg FROM probe p
          JOIN monitor m ON m.id = p.monitor_id
          WHERE m.user_id = $1 AND p.at >= NOW() - INTERVAL '24 hours' AND p.ok = true`,
+        [userId]
+      ),
+      query(
+        `SELECT COALESCE(PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY p.latency_ms), 0)::int AS p99
+         FROM probe p JOIN monitor m ON m.id = p.monitor_id
+         WHERE m.user_id = $1 AND p.at >= NOW() - INTERVAL '24 hours' AND p.ok = true`,
+        [userId]
+      ),
+      query(
+        `SELECT MAX(last_probed_at) AS at FROM monitor WHERE user_id = $1`,
         [userId]
       ),
       query(
@@ -85,13 +95,6 @@ router.get('/', requireAuth, async (req, res, next) => {
         [userId]
       ),
     ])
-
-    const p99 = await query(
-      `SELECT COALESCE(PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY p.latency_ms), 0)::int AS p99
-       FROM probe p JOIN monitor m ON m.id = p.monitor_id
-       WHERE m.user_id = $1 AND p.at >= NOW() - INTERVAL '24 hours' AND p.ok = true`,
-      [userId]
-    )
 
     const openFeed = recent.rows.map((r) => ({
       id: r.id,
@@ -132,7 +135,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       avgResponseTime: avgResponse.rows[0].avg,
       p99ResponseTime: p99.rows[0].p99,
       dependencyWarningCount: depWarnings.rows[0].n,
-      lastProbeAt: null,
+      lastProbeAt: toIso(lastProbe.rows[0].at),
       recentIncidents: openFeed,
     })
   } catch (e) {

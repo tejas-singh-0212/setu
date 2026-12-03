@@ -63,7 +63,10 @@ function supportsStrictSchema() {
 //   opts.schema      – { name, strict, schema } JSON Schema; the reply is then
 //                      constrained to that shape (falls back to JSON mode on
 //                      models without strict support)
-async function chat(system, user, { maxTokens = 400, temperature = 0.2, schema = null } = {}) {
+//   opts.timeoutMs   – deadline for the whole exchange (default 15 s)
+// The deadline covers headers and body: fetch() resolves when the headers
+// arrive, so a body that stalls mid-stream has to be read inside it.
+async function chat(system, user, { maxTokens = 400, temperature = 0.2, schema = null, timeoutMs = TIMEOUT_MS } = {}) {
   const key = (process.env.GROQ_API_KEY || '').trim()
   if (!key) throw new LlmUnavailable('GROQ_API_KEY is not configured', 'not_configured')
   if (typeof system !== 'string' || typeof user !== 'string' || !system.trim() || !user.trim()) {
@@ -83,39 +86,64 @@ async function chat(system, user, { maxTokens = 400, temperature = 0.2, schema =
     ...(REASONING.test(id) ? { reasoning_effort: 'low' } : {}),
   }
 
-  const call = (responseFormat) => {
+  const call = async (responseFormat) => {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
-    return fetch(`${apiUrl()}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(responseFormat ? { ...body, response_format: responseFormat } : body),
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer))
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await fetch(`${apiUrl()}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify(responseFormat ? { ...body, response_format: responseFormat } : body),
+        signal: controller.signal,
+      })
+      // Read the body inside the deadline, and before anything else touches
+      // the response: the first reply is fully consumed before a retry instead
+      // of being left half-read, and a body that stalls mid-stream is cut off
+      // by the same timer.
+      let data
+      try {
+        data = await res.json()
+      } catch (e) {
+        // The deadline firing while the body is still arriving is a timeout,
+        // not a malformed reply — let it reach the handler below as one.
+        if (e.name === 'AbortError') throw e
+        data = null // not JSON at all (an HTML error page, say)
+      }
+      return { res, data }
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   try {
-    let res
+    let out
     if (schema && supportsStrictSchema()) {
-      res = await call({ type: 'json_schema', json_schema: schema })
+      out = await call({ type: 'json_schema', json_schema: schema })
       // A model or plan that rejects the schema: same prompt, plain JSON mode.
-      if (res.status === 400) res = await call({ type: 'json_object' })
+      if (out.res.status === 400) out = await call({ type: 'json_object' })
     } else if (schema) {
-      res = await call({ type: 'json_object' })
+      out = await call({ type: 'json_object' })
     } else {
-      res = await call(null)
+      out = await call(null)
     }
+    const { res, data } = out
 
     if (res.status === 429) throw new LlmUnavailable('Groq rate limit reached', 'rate_limited')
     if (!res.ok) {
       // Groq explains refusals in error.message ("model decommissioned", ...).
       // Keep a short excerpt for the server log — never the key, never the body.
-      const detail = await res.json().catch(() => null)
-      const reason = clean(detail?.error?.message, 160)
+      const reason = clean(data?.error?.message, 160)
       throw new LlmUnavailable(`Groq HTTP ${res.status}${reason ? `: ${reason}` : ''}`, 'http_error')
     }
-    const data = await res.json()
-    const text = data?.choices?.[0]?.message?.content
+    const choice = data?.choices?.[0]
+    if (choice?.finish_reason === 'length') {
+      // The reply hit max_completion_tokens: an unfinished sentence, or nothing
+      // at all when a reasoning model spent the whole budget thinking. A
+      // truncated JSON reply fails validation anyway, but a truncated sentence
+      // would be shown as-is — so refuse both here.
+      throw new LlmUnavailable('Groq reply was cut off at the token limit', 'bad_response')
+    }
+    const text = choice?.message?.content
     if (typeof text !== 'string' || !text.trim()) {
       throw new LlmUnavailable('Groq returned no content', 'bad_response')
     }

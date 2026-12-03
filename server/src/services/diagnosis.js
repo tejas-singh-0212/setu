@@ -29,10 +29,25 @@ const RULES = {
 
 const MAX_SUMMARY = 600
 
+// Diagnoses started and not finished yet. The first diagnosis now runs in the
+// background (routes/incidents.js), so the same incident can be opened twice
+// at once — two tabs, or a reload. Without this guard that would spend two
+// LLM calls and write two diagnosis events.
+const inProgress = new Set()
+
 async function diagnose(incident) {
   // Already diagnosed?
   if (incident.diagnosis && incident.diagnosis.summary) return incident.diagnosis
+  if (inProgress.has(incident.id)) return null
+  inProgress.add(incident.id)
+  try {
+    return await runDiagnosis(incident)
+  } finally {
+    inProgress.delete(incident.id)
+  }
+}
 
+async function runDiagnosis(incident) {
   const rule = RULES[incident.type] || RULES.error
   const rules = {
     type: incident.type,

@@ -1,10 +1,11 @@
 // Recommendations service (Part 2) — acknowledge/dismiss. Acknowledging a card
 // records that a human has read it; nothing is executed against any upstream.
-// Rows are per user AND derived from that user's own data: on first list we
-// build cards from THEIR monitors/incidents/dependency checks, so two
+// Rows are per user AND derived from that user's own data: every list adds
+// the cards THEIR monitors/incidents/dependency checks justify, so two
 // accounts never see the same set (an account with no data sees none).
 
 const { query } = require('../lib/db')
+const { withAdvisoryLock } = require('../lib/advisoryLock')
 const { toIso } = require('../lib/time')
 
 function toDto(r, monitorName) {
@@ -90,22 +91,28 @@ async function buildFor(userId) {
     })
   }
 
-  // 4. A healthy website monitor (no open incidents) → interval tuning
+  // 4. A website monitor with no open incident AND no anomaly in the last
+  // 7 days → interval tuning. The count is real: a monitor that had a burst
+  // this week should not be probed less often.
   const site = await query(
-    `SELECT m.id, m.name FROM monitor m
+    `SELECT m.id, m.name,
+            (SELECT COUNT(*)::int FROM incident i
+             WHERE i.monitor_id = m.id AND i.opened_at >= NOW() - INTERVAL '7 days') AS anomalies_7d
+     FROM monitor m
      WHERE m.user_id = $1 AND m.type = 'website'
        AND NOT EXISTS (
          SELECT 1 FROM incident i
          WHERE i.monitor_id = m.id AND i.status <> 'resolved'
        )
-     LIMIT 1`,
+     ORDER BY m.created_at, m.name`,
     [userId]
   )
-  if (site.rows[0]) {
+  const calm = site.rows.find((r) => r.anomalies_7d === 0)
+  if (calm) {
     push({
-      monitorId: site.rows[0].id,
-      title: `Extend probe interval for ${site.rows[0].name} to 2 minutes`,
-      why: '0 anomalies on website monitors in 7 days; cuts noise',
+      monitorId: calm.id,
+      title: `Extend probe interval for ${calm.name} to 2 minutes`,
+      why: `0 anomalies on ${calm.name} in 7 days; cuts noise`,
       action: { kind: 'interval', intervalSec: 120 },
       source: 'telemetry',
     })
@@ -114,22 +121,36 @@ async function buildFor(userId) {
   return recs
 }
 
-async function ensureSeeded(userId) {
-  const { rows } = await query(`SELECT COUNT(*)::int AS n FROM recommendation WHERE user_id = $1`, [userId])
-  if (rows[0].n > 0) return
+// Cards are derived on every load: whatever the account's current state
+// justifies and that is not on the list yet is added. Existing rows are never
+// touched here — a card stays until the user marks it as read or dismisses it,
+// so reminders created from the Dependencies page are never removed either.
+// The lock keeps two simultaneous loads from inserting the same card twice.
+async function sync(userId) {
+  const [existing, recs] = await Promise.all([
+    query(`SELECT title FROM recommendation WHERE user_id = $1`, [userId]),
+    buildFor(userId),
+  ])
+  const titles = new Set(existing.rows.map((r) => r.title))
+  const missing = recs.filter((rec) => !titles.has(rec.title))
+  if (!missing.length) return
 
-  const recs = await buildFor(userId)
-  for (const rec of recs) {
-    await query(
-      `INSERT INTO recommendation (monitor_id, user_id, title, why, action, source, status)
-       VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'open')`,
-      [rec.monitorId, userId, rec.title, rec.why, JSON.stringify(rec.action), rec.source]
-    )
-  }
+  await withAdvisoryLock(`recommendations:${userId}`, async (client) => {
+    const again = await client.query(`SELECT title FROM recommendation WHERE user_id = $1`, [userId])
+    const have = new Set(again.rows.map((r) => r.title))
+    for (const rec of missing) {
+      if (have.has(rec.title)) continue
+      await client.query(
+        `INSERT INTO recommendation (monitor_id, user_id, title, why, action, source, status)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, 'open')`,
+        [rec.monitorId, userId, rec.title, rec.why, JSON.stringify(rec.action), rec.source]
+      )
+    }
+  })
 }
 
 async function list(userId) {
-  await ensureSeeded(userId)
+  await sync(userId)
   const { rows } = await query(
     `SELECT r.*, m.name AS monitor_name
      FROM recommendation r
@@ -202,4 +223,4 @@ async function create({ monitorId = null, title, why, action = {}, source = 'tel
   return toDto(rows[0])
 }
 
-module.exports = { list, acknowledge, dismiss, create, ensureSeeded }
+module.exports = { list, acknowledge, dismiss, create, sync }

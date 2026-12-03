@@ -174,6 +174,8 @@ function RemedyCard({ remedy }) {
 }
 
 // ---------- page ----------
+const POLL_MS = 2000
+const MAX_POLLS = 20 // 40 s — the LLM call itself times out at 15 s
 
 export default function IncidentDiagnosis() {
   const navigate = useNavigate()
@@ -182,6 +184,8 @@ export default function IncidentDiagnosis() {
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState(null)
+  const [gaveUp, setGaveUp] = useState(false)
+  const [round, setRound] = useState(0)
 
   const load = useCallback(async () => {
     setError(null)
@@ -202,12 +206,41 @@ export default function IncidentDiagnosis() {
       }
       const d = await get(`/incidents/${incidentId}`)
       setDetail(d)
+      return d
     } catch (e) {
       setError(e)
+      return null
     }
   }, [id])
 
   useEffect(() => { load() }, [load])
+
+  // The first diagnosis is generated in the background, so the detail request
+  // returns at once with diagnosisPending: true. Poll until it has landed.
+  useEffect(() => {
+    if (!detail?.diagnosisPending) return undefined
+    let cancelled = false
+    let timer
+    let tries = 0
+    const tick = async () => {
+      const d = await load()
+      if (cancelled) return
+      tries += 1
+      if (!d?.diagnosisPending) return
+      if (tries < MAX_POLLS) timer = setTimeout(tick, POLL_MS)
+      else setGaveUp(true) // stop asking; the user can retry
+    }
+    timer = setTimeout(tick, POLL_MS)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [detail?.diagnosisPending, load, round])
+
+  useEffect(() => { setGaveUp(false) }, [id])
+
+  // Ask the server for another attempt and start polling again.
+  const retryDiagnosis = () => {
+    setGaveUp(false)
+    setRound((r) => r + 1)
+  }
 
   // Generate (or regenerate) the three remedies. One LLM call, stored on the
   // incident; nothing is applied.
@@ -375,8 +408,14 @@ export default function IncidentDiagnosis() {
               <Pill variant={diagnosis?.llm ? 'ai' : 'neutral'}>{diagnosis?.llm ? 'AI · LLM' : 'Rules'}</Pill>
             </div>
             <p className="text-sm text-ink leading-relaxed">
-              {diagnosis?.summary || incident.probableCause || 'Diagnosis running…'}
+              {diagnosis?.summary
+                || (detail.diagnosisPending
+                  ? gaveUp ? 'Diagnosis is taking longer than usual.' : 'Diagnosis is being generated…'
+                  : incident.probableCause || 'No diagnosis was recorded.')}
             </p>
+            {detail.diagnosisPending && gaveUp && (
+              <button className="btn-secondary text-xs mt-3" onClick={retryDiagnosis}>Retry</button>
+            )}
             <div className="flex flex-wrap gap-2 mt-3">
               <span className="pill-neutral">
                 Confidence {diagnosis ? `${Math.round((diagnosis.confidence || 0) * 100)}%` : '—'}

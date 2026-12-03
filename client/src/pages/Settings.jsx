@@ -216,7 +216,11 @@ export default function Settings() {
               <div>
                 <p className="text-sm font-semibold text-ink">Diagnosis model</p>
                 <p className="text-xs text-muted mt-1">
-                  {llmLive ? `${llmLabel} · key set by the administrator` : 'Status unavailable'}
+                  {llmLive
+                    ? llm?.configured
+                      ? `${llmLabel} · key set by the administrator`
+                      : `${llmLabel} · no API key configured — diagnosis and remedies use the built-in rules`
+                    : 'Status unavailable'}
                 </p>
               </div>
               <Pill variant={llmLive && llm?.configured ? 'ok' : 'neutral'}>
@@ -256,18 +260,21 @@ export default function Settings() {
                 <label htmlFor="latency-threshold" className="text-sm font-semibold text-ink">Latency Degradation Threshold</label>
                 <span className="text-sm font-bold text-brand">{draft.latencyThresholdMs.toLocaleString()} ms</span>
               </div>
-              <p className="text-xs text-muted mb-4">A probe slower than this counts as slow and as an SLA breach.</p>
+              <p className="text-xs text-muted mb-4">
+                A probe slower than this counts as slow and as an SLA breach. Range 100–10,000 ms, the same
+                one the server accepts.
+              </p>
               <input
                 id="latency-threshold"
                 type="range"
-                min="250"
-                max="2000"
-                step="250"
+                min="100"
+                max="10000"
+                step="100"
                 value={draft.latencyThresholdMs}
                 onChange={(e) => set('latencyThresholdMs', Number(e.target.value))}
                 className="w-full accent-brand cursor-pointer"
               />
-              <div className="flex justify-between mt-2 text-xs text-muted"><span>250ms</span><span>1,000ms</span><span>2,000ms</span></div>
+              <div className="flex justify-between mt-2 text-xs text-muted"><span>100ms</span><span>5,000ms</span><span>10,000ms</span></div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-5">

@@ -26,6 +26,9 @@ function toDto(r) {
     lastLatencyMs: r.last_latency_ms ?? null,
     latency10mMs: r.latency_10m_ms ?? null,
     openIncidents: r.open_incidents ?? 0,
+    // Kinds of the open incidents, e.g. ["drift", "latency"]. Empty when the
+    // monitor has none (the aggregate returns NULL).
+    openIncidentTypes: r.open_incident_types ?? [],
   }
 }
 

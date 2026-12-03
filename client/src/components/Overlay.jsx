@@ -1,6 +1,6 @@
 // Overlay — low-level overlay primitive (ports v1 .overlay system). Esc and backdrop close it.
 
-import React, { useState, useEffect } from 'react'
+import React, { useCallback, useState, useEffect } from 'react'
 
 export const Overlay = ({ isOpen, onClose, children, label }) => {
   const [open, setOpen] = useState(isOpen)
@@ -9,17 +9,17 @@ export const Overlay = ({ isOpen, onClose, children, label }) => {
     setOpen(isOpen)
   }, [isOpen])
 
-  const close = () => {
+  const close = useCallback(() => {
     setOpen(false)
     onClose && onClose()
-  }
+  }, [onClose])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) return undefined
     const onKey = (e) => { if (e.key === 'Escape') close() }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, close])
 
   if (!open) return null
 

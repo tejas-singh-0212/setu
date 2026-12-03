@@ -72,7 +72,12 @@ function CoverageCard({ coverage }) {
 
 function csvCell(value) {
   const s = value === null || value === undefined ? '' : String(value)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  // Spreadsheet formula injection: a cell that starts with =, +, -, @, TAB or
+  // CR is executed when the file is opened in Excel / Sheets / LibreOffice
+  // (an incident title or cause is free text, so it can start with anything).
+  // A leading apostrophe makes the spreadsheet show it as text.
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 function exportCsv(history, range) {

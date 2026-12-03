@@ -88,7 +88,7 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
   const consecutiveTrigger = positiveInt(settings.consecutiveSlow, 3)
 
   const toMs = Date.now()
-  const fromMs = toMs - RANGES[range]
+  const fromMs = toMs - (Object.hasOwn(RANGES, range) ? RANGES[range] : RANGES['24h'])
   const from = new Date(fromMs)
 
   const [probeRes, slowRes, monitorsRes, recentRes] = await Promise.all([
@@ -112,15 +112,20 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
        WHERE user_id = $1 ORDER BY created_at, name`,
       [userId]
     ),
-    // Most recent 20 probes per monitor, for the consecutive-slow alert.
+    // Most recent 20 probes per ACTIVE monitor inside the selected range, for
+    // the consecutive-slow alert. Without the status filter a paused monitor's
+    // last slow streak would keep "alerting" for ever; without the window so
+    // would a streak that ended days ago on a monitor nobody probes any more.
     query(
       `SELECT monitor_id, latency_ms FROM (
          SELECT p.monitor_id, p.latency_ms, p.at,
                 ROW_NUMBER() OVER (PARTITION BY p.monitor_id ORDER BY p.at DESC) AS rn
          FROM probe p JOIN monitor m ON m.id = p.monitor_id
-         WHERE m.user_id = $1 ${monitorId ? 'AND p.monitor_id = $2' : ''}
+         WHERE m.user_id = $1 AND m.status = 'active'
+           AND p.at >= $${monitorId ? 3 : 2}
+           ${monitorId ? 'AND p.monitor_id = $2' : ''}
        ) t WHERE rn <= 20 ORDER BY monitor_id, at DESC`,
-      monitorId ? [userId, monitorId] : [userId]
+      monitorId ? [userId, monitorId, from] : [userId, from]
     ),
   ])
 
@@ -142,13 +147,15 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
 
   // Link the alert to the open latency incident (if any) so the client can open it.
   let incidentId = null
+  let severity = null
   if (alertMonitor) {
     const inc = await query(
-      `SELECT id FROM incident WHERE monitor_id = $1 AND type = 'latency'
+      `SELECT id, severity FROM incident WHERE monitor_id = $1 AND type = 'latency'
        AND status <> 'resolved' ORDER BY opened_at DESC LIMIT 1`,
       [alertMonitor.id]
     )
     incidentId = inc.rows[0]?.id || null
+    severity = inc.rows[0]?.severity || null
   }
 
   return {
@@ -177,6 +184,9 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
       monitorName: alertMonitor?.name || null,
       url: alertMonitor?.url || null,
       incidentId,
+      // Severity of the linked incident, so the banner is not labelled
+      // "Critical" for a medium-severity latency incident.
+      severity,
     },
     // Same camelCase shape every other endpoint returns.
     monitors: monitorsRes.rows.map((m) => ({

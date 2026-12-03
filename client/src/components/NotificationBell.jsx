@@ -1,27 +1,17 @@
 // NotificationBell — topbar bell with live notifications.
-// Shows the signed-in user's OPEN incidents: count badge + dropdown.
-// Data: GET /api/incidents?status=open&range=all (session-scoped on the server).
+// Shows the signed-in user's UNRESOLVED incidents (open + diagnosing): count
+// badge + dropdown. Data: GET /api/incidents?status=unresolved&range=all
+// (session-scoped on the server).
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { get } from '../lib/api'
-import { timeValue } from '../lib/time'
+import { timeAgo } from '../lib/time'
 
 const SEVERITY_DOT = {
   high: 'bg-red-500',
   medium: 'bg-amber-500',
   low: 'bg-slate-400',
-}
-
-function timeAgo(iso) {
-  const t = timeValue(iso)
-  const s = Number.isFinite(t) ? Math.max(0, (Date.now() - t) / 1000) : Infinity
-  if (s < 60) return 'just now'
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ago`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h ago`
-  return `${Math.floor(h / 24)}d ago`
 }
 
 export const NotificationBell = () => {
@@ -33,7 +23,7 @@ export const NotificationBell = () => {
 
   const load = useCallback(async () => {
     try {
-      const rows = await get('/incidents?status=open&range=all')
+      const rows = await get('/incidents?status=unresolved&range=all')
       setItems(Array.isArray(rows) ? rows : [])
       setError(false)
     } catch {
@@ -68,7 +58,7 @@ export const NotificationBell = () => {
     <div className="relative" ref={wrapRef}>
       <button
         type="button"
-        aria-label={count ? `Notifications, ${count} open incidents` : 'Notifications'}
+        aria-label={count ? `Notifications, ${count} unresolved incidents` : 'Notifications'}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="relative text-slate-400 hover:text-slate-600 p-1"
@@ -88,7 +78,7 @@ export const NotificationBell = () => {
         <div className="absolute right-0 top-full mt-2 w-80 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden z-30">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
             <span className="text-sm font-semibold text-ink">Notifications</span>
-            {count > 0 && <span className="pill-bad">{count} open</span>}
+            {count > 0 && <span className="pill-bad">{count} unresolved</span>}
           </div>
 
           {items === null && !error && (
@@ -107,7 +97,7 @@ export const NotificationBell = () => {
           )}
 
           {items !== null && count === 0 && (
-            <div className="p-4 text-sm text-slate-500">All clear — no open incidents.</div>
+            <div className="p-4 text-sm text-slate-500">All clear — no unresolved incidents.</div>
           )}
 
           {shown.length > 0 && (

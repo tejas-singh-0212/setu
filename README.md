@@ -86,6 +86,7 @@ There are **two local services** for the demo: the frontend (`:5173`) and the ba
 
 1. Create a Supabase project.
 2. Open **SQL Editor**, paste the whole of [`setup-db.sql`](setup-db.sql) and run it. It creates the schema and the demo story (user *Sarah Chen*, 4 monitors, incidents, schema versions). The script is idempotent — **re-run it after pulling schema changes**.
+3. The script ends by enabling **Row Level Security** on every table, with no policies. That denies the project's public Supabase data API (anon key) all access; the backend is unaffected because it connects through `DATABASE_URL` as the table owner. On an existing deployment, check the role first — `SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user` — a role that neither owns the tables nor has `BYPASSRLS` would start seeing zero rows.
 
 ### 2. Backend (`server/`)
 
@@ -158,10 +159,11 @@ Never commit `.env` files — `.gitignore` excludes them.
 
 ### Diagnosis
 
-Opening an incident triggers `services/diagnosis.js`:
+Opening an incident triggers `services/diagnosis.js` **in the background** — the page never waits for it:
 
-1. **Rules** give a type-based root cause and confidence.
-2. **LLM** (if a Groq key is set) writes a two-sentence root cause + next action from four facts: type, title, signals and the rules baseline. Any LLM failure, or a reply that claims a fix was applied, falls back to the rule's summary — never a 5xx.
+1. `GET /api/incidents/:id` answers at once. When `Incident.diagnosis` is empty it starts the diagnosis and returns `diagnosisPending: true`; the page polls the same endpoint (every 2 s) until the diagnosis is there. A second request for the same incident while one is running does not start a second call.
+2. **Rules** give a type-based root cause and confidence.
+3. **LLM** (if a Groq key is set) writes a two-sentence root cause + next action from four facts: type, title, signals and the rules baseline. Any LLM failure, or a reply that claims a fix was applied, falls back to the rule's summary — never a 5xx.
 
 ### Suggested remedies (stored, never applied)
 
@@ -173,7 +175,7 @@ incident ──▶ suggest (Groq, rules fallback) ──▶ Incident.suggestion 
                                                       └─▶ three read-only cards in the UI
 ```
 
-- `POST /api/incidents/:id/suggest` builds a compact prompt from the incident (plus both contracts for drift), makes **one** Groq call, validates the reply and stores three ranked remedies as `Incident.suggestion`. A stored set is returned as-is unless `{force:true}` is passed — no repeated spend. Regeneration is rate-limited per incident and per user.
+- `POST /api/incidents/:id/suggest` builds a compact prompt from the incident (plus both contracts for drift), makes **one** Groq call, validates the reply and stores three ranked remedies as `Incident.suggestion`. A stored set is returned as-is unless `{force:true}` is passed — no repeated spend. Regeneration is rate-limited per incident (5) and per user (20) in a 10-minute window, counted both in the process and from the stored `suggested` events, so a restart does not reset the limit.
 - **The prompt is small.** A system prompt states the task, the allowed kinds and the rules; the incident travels as data inside an `<incident>` block. Titles, signals and field names are cleaned and capped, URL query strings are dropped (they often carry API keys), and contracts are trimmed to 25 fields.
 - **The reply is constrained and checked.** The request carries a JSON Schema, so Groq's strict mode returns exactly that shape. `parseRemedies` then requires exactly three remedies with distinct titles, allow-listed kinds, at least one step, confidence in 0..1, and mappings that are single field paths naming fields present in one of the two contracts and paired the way the drift detector recorded them — a rename only with its recorded partner, any other field only as "appeared → disappeared". Advice that weakens security (disable TLS checks, hardcode credentials, bypass auth, ignore errors) and any sentence claiming a fix was applied are rejected. One repair attempt follows a rejection; after that the rules fallback runs.
 - **No key, a failed call or a rejected reply → three rules-based remedies**, labelled *Rules* with the reason shown on the incident page. The feature degrades, it does not break.
@@ -200,7 +202,7 @@ incident ──▶ suggest (Groq, rules fallback) ──▶ Incident.suggestion 
 | Settings | `/settings` | Thresholds, probe interval, LLM status |
 | UI States | `/states` | Loading / empty / error state gallery (no auth) |
 
-All routes except `/login`, `/onboarding` and `/states` require a session.
+All routes except `/login` and `/states` require a session — `/onboarding` included, since it creates a monitor.
 
 ---
 
@@ -218,10 +220,10 @@ All endpoints are under `/api`, return JSON, and (except auth entry points and `
 | GET / POST | `/monitors` | List / create monitors |
 | PATCH / DELETE | `/monitors/:id` | Update (name, interval, timeout, retries, status) / delete |
 | POST | `/monitors/:id/probe` | Run one probe now |
-| GET | `/probes?monitor=&range=` | Probe history (`1h`, `6h`, `24h`, `7d`) |
-| GET | `/incidents?type=&status=&range=&q=` | Incident list |
-| GET | `/incidents/:id` | Detail + diagnosis + events + stored remedies + drift context |
-| GET / POST | `/recommendations` | List / create |
+| GET | `/probes?monitor=&range=` | Probe history (`1h`, `6h`, `24h`, `7d`) — API only, no screen calls it |
+| GET | `/incidents?type=&status=&range=&q=` | Incident list (`status=unresolved` = open + diagnosing) |
+| GET | `/incidents/:id` | Detail + events + stored remedies + drift context; starts a missing diagnosis in the background and returns `diagnosisPending` |
+| GET / POST | `/recommendations` | List / create — `POST` is API only; the UI creates cards from the Dependencies page |
 | POST | `/recommendations/:id/acknowledge`, `/:id/dismiss` | Mark a card as read (executes nothing) / dismiss |
 | GET | `/telemetry?range=&monitor=` | Latency stats, curve, slow calls, alert |
 | GET | `/dependencies` | Latest DNS/SSL check per monitor |
@@ -330,10 +332,10 @@ setu/
 
 Open items from the latest audit, not yet addressed:
 
-- Session id is not regenerated at login; no rate limiting or security headers (helmet).
+- No rate limiting on the API and no security headers (helmet).
 - Frontend dev dependencies (`vite`, `react-router-dom`) have published advisories — upgrade before deploying.
 - A remedy is advice generated from observed evidence; Setu cannot verify whether it was applied upstream — which is why the incident is closed by a human.
-- An older database may still contain the `embedding` table and a `ragEnabled` setting row from the removed retrieval layer. Nothing reads them; drop them when convenient.
+- The remedy rate limit is enforced in a single process: with more than one server instance the limit is per instance.
 
 ---
 

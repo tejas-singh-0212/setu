@@ -17,6 +17,13 @@ test('defaults no longer carry recovery-era or RAG keys', () => {
   assert.deepEqual(settings.LOCKED, [])
 })
 
+test('inherited Object.prototype keys are not writable settings', () => {
+  // `in` would have accepted these: PUT /api/settings {"toString": 1} answered 200.
+  for (const key of ['toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+    assert.match(settings.validate({ [key]: 1 }).errors[0], /not a writable setting/, key)
+  }
+})
+
 test('valid values pass', () => {
   assert.deepEqual(
     settings.validate({

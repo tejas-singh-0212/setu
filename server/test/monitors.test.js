@@ -43,6 +43,19 @@ test('update rejects unknown fields instead of silently ignoring them', async ()
   await rejects(() => monitors.update(ID, null, USER), /JSON object/)
 })
 
+test('inherited Object.prototype keys are not editable fields', async () => {
+  // `in` would have accepted these and sent "toString" / "constructor" into
+  // the UPDATE statement as column names.
+  await rejects(() => monitors.update(ID, { toString: 'x' }, USER), /toString is not an editable field/)
+  await rejects(() => monitors.update(ID, { constructor: 'x' }, USER), /constructor is not an editable field/)
+  await rejects(() => monitors.update(ID, { hasOwnProperty: 'x' }, USER), /hasOwnProperty is not an editable field/)
+})
+
+test('the snake_case aliases are validated under their API names', async () => {
+  await rejects(() => monitors.update(ID, { interval_sec: 5 }, USER), /intervalSec must be an integer between 10 and 86400/)
+  await rejects(() => monitors.update(ID, { timeout_ms: 1 }, USER), /timeoutMs must be an integer between 500 and 60000/)
+})
+
 test('create validates the body before any network or database work', async () => {
   await rejects(() => monitors.create(USER, null), /JSON object/)
   await rejects(() => monitors.create(USER, { url: 'https://example.com' }), /name must be a non-empty string/)

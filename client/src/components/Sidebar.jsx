@@ -5,6 +5,7 @@ import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { LogOut } from 'lucide-react'
 import { get, post } from '../lib/api'
+import { clearSessionCheck } from '../lib/session'
 import { NAV_ITEMS, activeKeyFor } from './nav'
 
 export const Sidebar = ({ dataPage }) => {
@@ -31,6 +32,8 @@ export const Sidebar = ({ dataPage }) => {
 
   const logout = async () => {
     try { await post('/auth/logout') } catch { /* session may be gone */ }
+    // The route guard's cached "signed in" answer must not survive a logout.
+    clearSessionCheck()
     navigate('/login', { replace: true })
   }
 
