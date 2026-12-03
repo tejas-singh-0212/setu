@@ -49,15 +49,6 @@ export const Sidebar = ({ dataPage }) => {
         </Link>
       </div>
 
-      {/* Workspace */}
-      <div className="px-4 py-3 border-b border-slate-200">
-        <p className="caption mb-1.5">Workspace</p>
-        <div className="flex items-center gap-2 text-sm text-ink font-medium">
-          <span className="w-6 h-6 rounded-md bg-brand/10 text-brand text-xs font-bold flex items-center justify-center">S</span>
-          Setu Demo
-        </div>
-      </div>
-
       {/* Nav */}
       <nav className="flex-1 p-3 space-y-0.5 overflow-y-auto" aria-label="Main">
         {NAV_ITEMS.map(({ key, label, path, icon: Icon, badge }) => {
@@ -82,18 +73,6 @@ export const Sidebar = ({ dataPage }) => {
           )
         })}
       </nav>
-
-      {/* Live status */}
-      <div className="px-4 py-3 border-t border-slate-200 flex items-center justify-between text-sm">
-        <span className="text-muted">Live probes</span>
-        <span className="pill-ok">
-          <span className="relative flex w-1.5 h-1.5" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full rounded-full bg-ok opacity-60 animate-ping" />
-            <span className="relative inline-flex w-1.5 h-1.5 rounded-full bg-ok" />
-          </span>
-          Active
-        </span>
-      </div>
 
       {/* User card */}
       <div className="px-3 py-3 border-t border-slate-200 flex items-center gap-3">
