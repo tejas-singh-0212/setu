@@ -445,23 +445,54 @@ SELECT 'Setu schema + seed complete' AS result;
 -- Convert to TIMESTAMPTZ while declaring the old values as UTC, so no row
 -- shifts. Re-running is a no-op: the guard checks the column type first.
 --
+-- A database created before these columns were declared TIMESTAMPTZ carries
+-- plain TIMESTAMP on every one of them, and CREATE TABLE IF NOT EXISTS never
+-- changes an existing column — so this block is what brings an existing
+-- database in line. Without it, a backend that is not itself in UTC reads
+-- every timestamp shifted by its own offset (see server/src/lib/time.js).
+--
+-- session.expire stays plain: that is connect-pg-simple's own definition.
+--
 -- NOTE: information_schema.columns.table_name keeps the catalog spelling —
 -- unquoted DDL folds to lowercase, quoted identifiers keep their case — so the
--- guard compares case-insensitively.
+-- lookup compares case-insensitively and the ALTER quotes the name it found.
 
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('AuditLog') AND column_name = 'timestamp'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE AuditLog ALTER COLUMN timestamp TYPE TIMESTAMPTZ USING timestamp AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Setting') AND column_name = 'updated_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Setting ALTER COLUMN updated_at TYPE TIMESTAMPTZ USING updated_at AT TIME ZONE 'UTC';
-  END IF;
+DO $$
+DECLARE
+  wanted record;
+  actual text;
+BEGIN
+  FOR wanted IN
+    SELECT * FROM (VALUES
+      ('User', 'created_at'),
+      ('Monitor', 'created_at'),
+      ('Monitor', 'last_probed_at'),
+      ('Probe', 'at'),
+      ('Incident', 'opened_at'),
+      ('Incident', 'closed_at'),
+      ('IncidentEvent', 'at'),
+      ('DependencyCheck', 'at'),
+      ('DependencyCheck', 'ssl_expires_at'),
+      ('SchemaVersion', 'created_at'),
+      ('ChangeEvent', 'detected_at'),
+      ('Recommendation', 'created_at'),
+      ('AuditLog', 'timestamp'),
+      ('Setting', 'updated_at')
+    ) AS t(table_name, column_name)
+  LOOP
+    SELECT c.table_name INTO actual
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND lower(c.table_name) = lower(wanted.table_name)
+      AND c.column_name = wanted.column_name
+      AND c.data_type = 'timestamp without time zone';
+    IF actual IS NOT NULL THEN
+      EXECUTE format(
+        'ALTER TABLE %I ALTER COLUMN %I TYPE TIMESTAMPTZ USING %I AT TIME ZONE %L',
+        actual, wanted.column_name, wanted.column_name, 'UTC'
+      );
+    END IF;
+  END LOOP;
 END $$;
 
 -- ---------- Removal of the apply/rollback machinery (idempotent) ----------
