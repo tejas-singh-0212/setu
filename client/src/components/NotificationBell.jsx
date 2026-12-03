@@ -5,6 +5,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { get } from '../lib/api'
+import { timeValue } from '../lib/time'
 
 const SEVERITY_DOT = {
   high: 'bg-red-500',
@@ -13,7 +14,8 @@ const SEVERITY_DOT = {
 }
 
 function timeAgo(iso) {
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  const t = timeValue(iso)
+  const s = Number.isFinite(t) ? Math.max(0, (Date.now() - t) / 1000) : Infinity
   if (s < 60) return 'just now'
   const m = Math.floor(s / 60)
   if (m < 60) return `${m}m ago`

@@ -4,9 +4,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, Skeleton, EmptyState, ErrorState, Pill, Modal } from '../components'
 import { get, patch, del, post } from '../lib/api'
+import { formatDate } from '../lib/time'
 
 const fmtInterval = (s) => (s >= 60 ? (s % 60 === 0 ? `${s / 60}m` : `${Math.floor(s / 60)}m ${s % 60}s`) : `${s}s`)
-const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '—')
+const fmtDate = (iso) => formatDate(iso)
 
 export default function Monitors() {
   const navigate = useNavigate()

@@ -1,6 +1,7 @@
 // Reports service (Part 3) — aggregation queries for GET /api/reports.
 
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 
 const RANGE_DAYS = { '7d': 7, '30d': 30, '90d': 90 }
 
@@ -93,8 +94,8 @@ async function history(days, userId) {
       (r.diagnosis && (r.diagnosis.summary || r.diagnosis.rootCause)) || r.probable_cause || null
     return {
       id: r.id,
-      openedAt: r.opened_at,
-      closedAt: r.closed_at,
+      openedAt: toIso(r.opened_at),
+      closedAt: toIso(r.closed_at),
       monitorId: r.monitor_id,
       monitorName: r.monitor_name,
       type: r.type,

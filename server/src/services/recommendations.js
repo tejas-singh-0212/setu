@@ -4,6 +4,7 @@
 // accounts never see the same set (an account with no data sees none).
 
 const { query } = require('../lib/db')
+const { toIso } = require('../lib/time')
 const recoverySvc = require('./recovery')
 
 function toDto(r, monitorName) {
@@ -16,7 +17,7 @@ function toDto(r, monitorName) {
     action: r.action,
     source: r.source,
     status: r.status,
-    createdAt: r.created_at,
+    createdAt: toIso(r.created_at),
     llmBadge: true,
   }
 }

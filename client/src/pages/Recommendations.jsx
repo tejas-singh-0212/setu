@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, Skeleton, EmptyState, ErrorState, Pill, Overlay } from '../components'
 import { get, post } from '../lib/api'
+import { formatDate } from '../lib/time'
 
 const SOURCE_LABEL = { telemetry: 'Telemetry', rag: 'RAG knowledge', dependency: 'Dependencies', llm: 'LLM review' }
 
@@ -130,7 +131,7 @@ export default function Recommendations() {
                   <Pill variant="neutral">{SOURCE_LABEL[rec.source] || rec.source}</Pill>
                 </div>
                 <span className="text-xs text-slate-400 whitespace-nowrap">
-                  {new Date(rec.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                  {formatDate(rec.createdAt)}
                 </span>
               </div>
 
