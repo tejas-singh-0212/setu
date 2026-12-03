@@ -44,15 +44,14 @@ export const Sidebar = ({ dataPage }) => {
     <aside className="w-64 bg-surface h-screen flex flex-col border-r border-slate-200 fixed top-0 left-0 z-30">
       {/* Brand */}
       <div className="h-14 px-4 border-b border-slate-200 flex items-center">
-        <Link to="/" className="flex items-center gap-2.5 rounded-lg -mx-1 px-1 py-1" aria-label="Setu — Dashboard">
-          <img src="/logo-mark.svg" alt="" className="w-8 h-8 rounded-lg" />
-          <span className="text-lg font-bold tracking-tight text-ink">Setu</span>
+        <Link to="/dashboard" className="flex items-center rounded-lg -mx-1 px-1 py-1" aria-label="Setu — Dashboard">
+          <span className="text-2xl font-semibold tracking-tight text-ink">SETU<span className="text-brand">.</span></span>
         </Link>
       </div>
 
       {/* Workspace */}
       <div className="px-4 py-3 border-b border-slate-200">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Workspace</p>
+        <p className="caption mb-1.5">Workspace</p>
         <div className="flex items-center gap-2 text-sm text-ink font-medium">
           <span className="w-6 h-6 rounded-md bg-brand/10 text-brand text-xs font-bold flex items-center justify-center">S</span>
           Setu Demo
@@ -69,13 +68,13 @@ export const Sidebar = ({ dataPage }) => {
               to={path}
               aria-current={active ? 'page' : undefined}
               className={`group flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                active ? 'bg-brand text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 hover:text-ink'
+                active ? 'bg-brand text-black font-semibold' : 'text-slate-600 hover:bg-slate-100 hover:text-ink'
               }`}
             >
-              <Icon size={17} aria-hidden="true" className={active ? 'text-white' : 'text-slate-400 group-hover:text-slate-600'} />
+              <Icon size={17} aria-hidden="true" className={active ? 'text-black' : 'text-slate-400 group-hover:text-slate-600'} />
               <span className="flex-1">{label}</span>
               {badge && openIncidents > 0 && (
-                <span className={`badge-count ${active ? '!bg-white !text-brand' : ''}`} aria-label={`${openIncidents} open incidents`}>
+                <span className={`badge-count ${active ? '!bg-black !text-brand' : ''}`} aria-label={`${openIncidents} open incidents`}>
                   {openIncidents}
                 </span>
               )}

@@ -1,20 +1,29 @@
-/* Inter font import + Tailwind directives */
+/* Work Sans + Cutive Mono (same fonts as the website) + Tailwind directives */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Work+Sans:wght@300;400;500;600;700&family=Cutive+Mono&display=swap');
 @import './components.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Prevent dark mode (v1 stay) */
+/* The whole app is dark (black / cream / signal red) */
 html {
-  color-scheme: light;
+  color-scheme: dark;
 }
 
 body {
   @apply bg-cream text-ink font-sans antialiased;
-  font-feature-settings: 'cv11', 'ss01';
+}
+
+::selection {
+  background: rgb(255 77 46 / 0.35);
+  color: #fff;
+}
+
+/* Thin dark scrollbars to match */
+* {
+  scrollbar-color: #3A3A36 transparent;
 }
 
 /* Numbers in tables/stats line up */

@@ -3,7 +3,7 @@
 import { LayoutDashboard, Radar, Siren, Activity, Network, Lightbulb, History, Settings } from 'lucide-react'
 
 export const NAV_ITEMS = [
-  { key: 'dashboard', label: 'Dashboard', path: '/', icon: LayoutDashboard },
+  { key: 'dashboard', label: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
   { key: 'monitors', label: 'Monitors', path: '/monitors', icon: Radar },
   { key: 'incidents', label: 'Incidents', path: '/incidents', icon: Siren, badge: true },
   { key: 'telemetry', label: 'Telemetry', path: '/telemetry', icon: Activity },

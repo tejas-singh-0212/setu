@@ -164,7 +164,7 @@ export default function Dashboard() {
       </div>
 
       {notice && (
-        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 flex items-center justify-between" role="status">
+        <div className="mb-4 banner-ok flex items-center justify-between" role="status">
           <span>✓ {notice}</span>
           <button className="font-semibold" onClick={() => setNotice(null)}>Dismiss</button>
         </div>
@@ -202,7 +202,7 @@ export default function Dashboard() {
                   onClick={() => setFilter(f.key)}
                   aria-pressed={filter === f.key}
                   className={`text-xs font-semibold px-2.5 py-1 rounded-full transition-colors ${
-                    filter === f.key ? 'bg-brand text-white' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                    filter === f.key ? 'bg-brand text-black' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                   }`}
                 >
                   {f.label}

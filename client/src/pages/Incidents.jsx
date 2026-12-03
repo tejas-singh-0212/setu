@@ -32,7 +32,7 @@ function Timeline({ events }) {
       {sorted.map((e) => (
         <li key={e.id} className="ml-4 relative">
           <span
-            className={`absolute -left-[23px] top-1 w-3 h-3 rounded-full border-2 border-white ${
+            className={`absolute -left-[23px] top-1 w-3 h-3 rounded-full border-2 border-surface ${
               e.kind === 'resolved' ? 'bg-ok'
               : e.kind === 'suggested' ? 'bg-brand'
               : 'bg-slate-400'
@@ -76,7 +76,7 @@ function SuggestPanel({ incident, suggestion, onDone }) {
 
   const top = suggestion?.remedies?.[0]
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4">
+    <div className="bg-surface rounded-xl border border-slate-200 p-4">
       <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Suggested remedies</h4>
       {top ? (
         <>
@@ -195,7 +195,7 @@ function ExpandedRow({ incidentId, onChanged }) {
         {events.length ? <Timeline events={events} /> : <p className="text-sm text-slate-500">No events yet.</p>}
       </div>
       <div className="space-y-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="bg-surface rounded-xl border border-slate-200 p-4">
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Diagnosis</h4>
             {diagnosis?.llm && <Pill variant="ai">AI · LLM</Pill>}
@@ -226,7 +226,7 @@ function ExpandedRow({ incidentId, onChanged }) {
 
         <SuggestPanel incident={incident} suggestion={suggestion} onDone={refresh} />
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4">
+        <div className="bg-surface rounded-xl border border-slate-200 p-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-ink">
@@ -352,7 +352,7 @@ export default function Incidents() {
       </div>
 
       {notice && (
-        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 flex items-center justify-between">
+        <div className="mb-4 banner-ok flex items-center justify-between">
           <span>✓ {notice}</span>
           <button className="font-semibold" onClick={() => setNotice(null)}>Dismiss</button>
         </div>

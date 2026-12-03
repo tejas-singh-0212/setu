@@ -32,7 +32,7 @@ function Toggle({ checked, onChange, label, disabled }) {
       onClick={() => onChange && onChange(!checked)}
       className={`relative inline-flex w-10 h-6 shrink-0 rounded-full transition-colors ${checked ? 'bg-brand' : 'bg-slate-300'} ${disabled ? 'opacity-60 cursor-not-allowed' : ''}`}
     >
-      <span className={`absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform ${checked ? 'translate-x-4' : ''}`} />
+      <span className={`absolute top-1 left-1 w-4 h-4 rounded-full transition-transform ${checked ? 'translate-x-4 bg-black' : 'bg-ink'}`} />
     </button>
   )
 }
@@ -175,7 +175,7 @@ export default function Settings() {
                 aria-selected={tab === t.key}
                 onClick={() => setTab(t.key)}
                 className={`px-3 py-2 rounded-lg text-sm font-semibold ${
-                  tab === t.key ? 'bg-brand text-white' : t.key === 'danger' ? 'text-bad hover:bg-bad/5' : 'text-muted hover:bg-slate-100'
+                  tab === t.key ? 'bg-brand text-black' : t.key === 'danger' ? 'text-bad hover:bg-bad/5' : 'text-muted hover:bg-slate-100'
                 }`}
               >
                 {t.label}

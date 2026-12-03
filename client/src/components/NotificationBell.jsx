@@ -9,8 +9,8 @@ import { get } from '../lib/api'
 import { timeAgo } from '../lib/time'
 
 const SEVERITY_DOT = {
-  high: 'bg-red-500',
-  medium: 'bg-amber-500',
+  high: 'bg-brand',
+  medium: 'bg-warn',
   low: 'bg-slate-400',
 }
 
@@ -68,14 +68,14 @@ export const NotificationBell = () => {
           <path d="M13.73 21a2 2 0 0 1-3.46 0" />
         </svg>
         {count > 0 && (
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-white text-[10px] font-semibold flex items-center justify-center leading-none">
+          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-brand text-black text-[10px] font-bold flex items-center justify-center leading-none">
             {count > 9 ? '9+' : count}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full mt-2 w-80 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden z-30">
+        <div className="absolute right-0 top-full mt-2 w-80 rounded-xl border border-slate-200 bg-surface shadow-pop overflow-hidden z-30">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
             <span className="text-sm font-semibold text-ink">Notifications</span>
             {count > 0 && <span className="pill-bad">{count} unresolved</span>}
