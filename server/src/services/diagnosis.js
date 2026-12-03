@@ -53,7 +53,9 @@ async function diagnose(incident) {
   if (llm.isConfigured()) {
     try {
       const { system, user } = buildDiagnosisPrompt(incident, rule)
-      const text = await llm.chat(system, user, { maxTokens: 600 })
+      // 1,000 is a ceiling, not a target: the reply is two sentences, but a
+      // reasoning model spends part of the budget thinking before it writes.
+      const text = await llm.chat(system, user, { maxTokens: 1000 })
       const narrative = clean(text, MAX_SUMMARY)
       // Two sentences of plain text, and nothing that claims Setu acted.
       const violation = narrative ? findViolation(narrative) : null
