@@ -49,9 +49,9 @@ export default function Onboarding() {
   return (
     <div className="min-h-screen grid lg:grid-cols-2 bg-cream" data-page="onboarding">
       {/* Left brand panel */}
-      <div className="setu-site sx-checker hidden lg:flex relative items-center justify-center">
-        <Sunburst style={{ width: 'min(460px, 70%)' }} />
-        <div className="absolute left-8 right-8 bottom-8 rounded-2xl bg-black/90 border border-slate-200 p-6">
+      <div className="sx-checker hidden lg:flex relative items-center justify-center" style={{ '--red': '#FF4D2E' }}>
+        <Sunburst style={{ width: 'min(400px, 60%)', marginBottom: 180 }} />
+        <div className="absolute left-8 right-8 bottom-8 rounded-2xl bg-black border border-slate-200 p-7">
           <Link to="/dashboard" className="text-2xl font-semibold tracking-tight text-ink">SETU<span className="text-brand">.</span></Link>
           <h2 className="mt-3 text-3xl xl:text-4xl font-medium tracking-tight leading-tight text-ink max-w-sm">Watch it before your users do.</h2>
           <p className="mt-3 text-muted max-w-sm">
