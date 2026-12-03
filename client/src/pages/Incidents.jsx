@@ -1,37 +1,29 @@
-// Incidents — context.md §5.5 (filters, table, inline expand with diagnosis
-// + approval-gated recovery; drift rows route to /diff)
+// Incidents — context.md §5.5 (filters, table, inline expand with diagnosis;
+// drift rows route to /diff). Incidents are closed by a human once the upstream
+// fix lands — Setu only observes and suggests.
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, Skeleton, EmptyState, ErrorState, Pill, Modal } from '../components'
+import { AppLayout, Skeleton, EmptyState, ErrorState, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime, timeValue } from '../lib/time'
 
 const TYPE_VARIANT = { drift: 'bad', latency: 'warn', error: 'bad', dependency: 'warn' }
-const STATUS_VARIANT = { open: 'bad', diagnosing: 'warn', recovering: 'warn', resolved: 'ok', failed: 'bad' }
+const STATUS_VARIANT = { open: 'bad', pending: 'warn', diagnosing: 'warn', resolved: 'ok', failed: 'bad' }
 const SEVERITY_VARIANT = { high: 'bad', medium: 'warn', low: 'neutral' }
-const KIND_OPTIONS = [
-  { kind: 'retry', label: 'Add retry (exponential backoff)', payload: { retries: 2, backoff: 'exponential' } },
-  { kind: 'timeout', label: 'Increase timeout to 10s', payload: { timeoutMs: 10000 } },
-  { kind: 'cache', label: 'Enable response cache', payload: {} },
-]
-
 const fmtTime = (iso) =>
   formatTime(iso, '—', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const EVENT_LABEL = {
   detected: 'Detected',
   diagnosis: 'Diagnosis',
-  proposed: 'Proposed',
-  approved: 'Approved',
-  rejected: 'Rejected',
-  executed: 'Executed',
-  postcheck: 'Post-check',
+  suggested: 'Fix suggested',
+  resolved: 'Marked resolved',
+  reopened: 'Reopened',
   note: 'Note',
 }
 
 function Timeline({ events }) {
-  const order = ['detected', 'diagnosis', 'proposed', 'approved', 'executed', 'postcheck', 'rejected', 'note']
   const sorted = [...events].sort((a, b) => timeValue(a.at) - timeValue(b.at))
   return (
     <ol className="relative border-l-2 border-slate-100 ml-2 space-y-4 py-1">
@@ -39,9 +31,8 @@ function Timeline({ events }) {
         <li key={e.id} className="ml-4 relative">
           <span
             className={`absolute -left-[23px] top-1 w-3 h-3 rounded-full border-2 border-white ${
-              e.kind === 'postcheck' && e.payload?.passed ? 'bg-ok'
-              : e.kind === 'rejected' ? 'bg-bad'
-              : e.kind === 'executed' || e.kind === 'approved' ? 'bg-brand'
+              e.kind === 'resolved' ? 'bg-ok'
+              : e.kind === 'suggested' ? 'bg-brand'
               : 'bg-slate-400'
             }`}
             aria-hidden="true"
@@ -51,8 +42,8 @@ function Timeline({ events }) {
             <span className="font-normal text-slate-400"> · {fmtTime(e.at)}</span>
           </p>
           <p className="text-xs text-slate-500">
-            {e.kind === 'postcheck'
-              ? (e.payload?.passed ? 'Post-check probe passed — recovery verified' : 'Post-check probe failed')
+            {e.kind === 'suggested'
+              ? `Tentative fix generated (${e.payload?.source === 'llm' ? 'LLM' : 'rules'}) — not applied`
               : e.actor ? `by ${e.actor === 'system' ? 'Setu' : e.actor}` : ''}
           </p>
         </li>
@@ -61,20 +52,17 @@ function Timeline({ events }) {
   )
 }
 
-function RecoveryPanel({ incident, onDone }) {
-  const [choosing, setChoosing] = useState(false)
+function SuggestPanel({ incident, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const resolved = incident.status === 'resolved'
 
-  const run = async (opt) => {
+  const suggest = async () => {
     setBusy(true)
     setError(null)
     try {
-      const action = await post('/recovery', { incidentId: incident.id, kind: opt.kind, payload: opt.payload })
-      await post(`/recovery/${action.id}/approve`)
-      const verified = await post(`/recovery/${action.id}/verify`)
-      setChoosing(false)
-      onDone(verified)
+      await post(`/incidents/${incident.id}/suggest`)
+      onDone()
     } catch (e) {
       setError(e.message)
     } finally {
@@ -83,41 +71,31 @@ function RecoveryPanel({ incident, onDone }) {
   }
 
   return (
-    <>
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Suggested fix</h4>
+      {incident.suggestion ? (
+        <>
+          <p className="text-sm font-semibold text-ink">{incident.suggestion.title}</p>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{incident.suggestion.summary}</p>
+          <p className="text-xs text-slate-400 mt-2">
+            {incident.suggestion.source === 'llm' ? 'LLM' : 'Rules'} · suggested only, nothing applied
+          </p>
+        </>
+      ) : (
+        <p className="text-sm text-slate-500">No suggestion yet for this incident.</p>
+      )}
+      {error && <p className="text-sm text-bad mt-2" role="alert">{error}</p>}
       <div className="flex flex-wrap gap-2 mt-3">
-        <button className="btn-primary text-sm" onClick={() => setChoosing(true)} disabled={incident.status === 'resolved'}>
-          Apply recovery…
+        <button className="btn-primary text-xs" onClick={suggest} disabled={busy}>
+          {busy ? 'Generating…' : incident.suggestion ? 'Regenerate suggestion' : 'Suggest a fix'}
         </button>
-        <span className="pill-neutral self-center">Dry-run first · approval required</span>
+        <span className="pill-neutral self-center">Advisory only · Setu cannot apply changes</span>
       </div>
-
-      <Modal isOpen={choosing} onClose={() => setChoosing(false)} title="Choose a recovery action">
-        <p className="text-sm text-slate-500 mb-4">
-          Config-level fixes only. You approve — Setu executes and runs a post-check probe.
-        </p>
-        <div className="space-y-2">
-          {KIND_OPTIONS.map((opt) => (
-            <button
-              key={opt.kind}
-              className="w-full text-left rounded-lg border border-slate-200 px-4 py-3 hover:border-brand hover:bg-brand/5 transition-colors disabled:opacity-50"
-              disabled={busy}
-              onClick={() => run(opt)}
-            >
-              <span className="text-sm font-semibold text-ink">{opt.label}</span>
-              <span className="block text-xs text-slate-500 mt-0.5">Dry-run first · post-check enabled</span>
-            </button>
-          ))}
-        </div>
-        {error && <p className="text-sm text-bad mt-3" role="alert">{error}</p>}
-        <p className="text-xs text-slate-400 mt-4">
-          {busy ? 'Approving & running post-check…' : 'Safety limits apply (max 3 actions/hour).'}
-        </p>
-      </Modal>
-    </>
+    </div>
   )
 }
 
-function ExpandedRow({ incidentId, onClose, onRecovered }) {
+function ExpandedRow({ incidentId, onClose, onChanged }) {
   const [detail, setDetail] = useState(null)
   const [error, setError] = useState(null)
 
@@ -137,7 +115,7 @@ function ExpandedRow({ incidentId, onClose, onRecovered }) {
   if (error) return <div className="px-4 py-4"><ErrorState onRetry={() => setError(null)} /></div>
   if (!detail) return <div className="px-4 py-4"><Skeleton lines={4} /></div>
 
-  const { incident, events, actions } = detail
+  const { incident, events } = detail
   const diagnosis = incident.diagnosis
 
   return (
@@ -165,34 +143,29 @@ function ExpandedRow({ incidentId, onClose, onRecovered }) {
           )}
         </div>
 
-        {actions.filter((a) => a.status === 'pending').map((a) => (
-          <div key={a.id} className="bg-white rounded-xl border border-amber-200 bg-amber-50 p-4 flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-ink">Pending: {a.kind}</p>
-              <p className="text-xs text-slate-500">Waiting for your approval</p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                className="btn-secondary text-xs"
-                onClick={async () => { await post(`/recovery/${a.id}/reject`); onRecovered() }}
-              >
-                Reject
-              </button>
-              <button
-                className="btn-primary text-xs"
-                onClick={async () => {
-                  await post(`/recovery/${a.id}/approve`)
-                  await post(`/recovery/${a.id}/verify`)
-                  onRecovered()
-                }}
-              >
-                Approve & verify
-              </button>
-            </div>
-          </div>
-        ))}
+        <SuggestPanel incident={incident} onDone={onChanged} />
 
-        <RecoveryPanel incident={incident} onDone={onRecovered} />
+        <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-ink">
+              {incident.status === 'resolved' ? 'Resolved' : 'Still open?'}
+            </p>
+            <p className="text-xs text-slate-500">
+              {incident.status === 'resolved'
+                ? 'Closed by a human once the upstream fix landed.'
+                : 'Mark it resolved once the upstream fix has landed.'}
+            </p>
+          </div>
+          <button
+            className={incident.status === 'resolved' ? 'btn-secondary text-xs' : 'btn-primary text-xs'}
+            onClick={async () => {
+              await post(`/incidents/${incident.id}/${incident.status === 'resolved' ? 'reopen' : 'resolve'}`)
+              onChanged()
+            }}
+          >
+            {incident.status === 'resolved' ? 'Reopen' : 'Mark resolved'}
+          </button>
+        </div>
       </div>
     </div>
   )
@@ -283,9 +256,7 @@ export default function Incidents() {
           Status
           <select className="input-base rounded-lg border border-slate-300 py-1.5 px-2 text-sm" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="all">All</option>
-            <option value="open">Open</option>
-            <option value="diagnosing">Diagnosing</option>
-            <option value="recovering">Recovering</option>
+            <option value="pending">Pending</option>
             <option value="resolved">Resolved</option>
             <option value="failed">Failed</option>
           </select>
@@ -315,7 +286,7 @@ export default function Incidents() {
               <thead>
                 <tr>
                   <th>TIME</th><th>MONITOR</th><th>TYPE</th><th>SEVERITY</th>
-                  <th>PROBABLE CAUSE</th><th>STATUS</th><th>ACTION</th>
+                  <th>PROBABLE CAUSE</th><th>STATUS</th><th>SUGGESTED</th><th>ACTION</th>
                 </tr>
               </thead>
               <tbody>
@@ -330,7 +301,12 @@ export default function Incidents() {
                         <td><Pill variant={TYPE_VARIANT[inc.type] || 'neutral'}>{inc.type}</Pill></td>
                         <td><Pill variant={SEVERITY_VARIANT[inc.severity] || 'neutral'}>{inc.severity}</Pill></td>
                         <td className="text-sm text-slate-600 max-w-[280px]">{inc.probableCause || '—'}</td>
-                        <td><Pill variant={STATUS_VARIANT[inc.status] || 'neutral'}>{inc.status}</Pill></td>
+                        <td>
+                          <Pill variant={STATUS_VARIANT[inc.status] || 'neutral'}>
+                            {inc.status === 'resolved' ? 'resolved' : inc.status === 'failed' ? 'failed' : 'pending'}
+                          </Pill>
+                        </td>
+                        <td className="text-sm text-slate-600">{inc.hasSuggestion ? 'Yes' : '—'}</td>
                         <td>
                           {isDrift ? (
                             <button className="btn-primary text-xs !py-1 !px-3" onClick={() => navigate(`/diff/${inc.id}`)}>
@@ -349,12 +325,11 @@ export default function Incidents() {
                       </tr>
                       {!isDrift && isOpen && (
                         <tr>
-                          <td colSpan={7} className="!p-0">
+                          <td colSpan={8} className="!p-0">
                             <ExpandedRow
                               incidentId={inc.id}
-                              onDone={() => {
-                                setNotice('Recovery verified — post-check passed.')
-                                setExpanded(null)
+                              onChanged={() => {
+                                setNotice('Incident updated.')
                                 load()
                               }}
                             />

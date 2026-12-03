@@ -24,11 +24,6 @@ DO $$ BEGIN
   END IF;
 END $$;
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'recovery_action_status') THEN
-    CREATE TYPE recovery_action_status AS ENUM ('pending', 'approved', 'rejected', 'executed', 'verified', 'failed');
-  END IF;
-END $$;
-DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'change_type') THEN
     CREATE TYPE change_type AS ENUM ('renamed', 'removed', 'type_changed');
   END IF;
@@ -100,9 +95,12 @@ CREATE TABLE IF NOT EXISTS Incident (
   probable_cause TEXT,
   status incident_status DEFAULT 'open',
   diagnosis JSONB,
+  suggestion JSONB,
   opened_at TIMESTAMPTZ DEFAULT NOW(),
   closed_at TIMESTAMPTZ
 );
+-- Existing databases: add the column the suggestion service writes to.
+ALTER TABLE Incident ADD COLUMN IF NOT EXISTS suggestion JSONB;
 CREATE INDEX IF NOT EXISTS idx_incident_monitor_status ON Incident (monitor_id, status);
 
 CREATE TABLE IF NOT EXISTS IncidentEvent (
@@ -114,17 +112,6 @@ CREATE TABLE IF NOT EXISTS IncidentEvent (
   payload JSONB
 );
 
-CREATE TABLE IF NOT EXISTS RecoveryAction (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  incident_id UUID REFERENCES Incident(id) ON DELETE CASCADE,
-  kind VARCHAR(50) NOT NULL,
-  payload JSONB DEFAULT '{}'::jsonb,
-  status recovery_action_status DEFAULT 'pending',
-  proposed_by VARCHAR(255),
-  approved_by VARCHAR(255),
-  executed_at TIMESTAMPTZ,
-  post_check_ok BOOLEAN
-);
 
 CREATE TABLE IF NOT EXISTS DependencyCheck (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -152,6 +139,9 @@ CREATE TABLE IF NOT EXISTS Recommendation (
 -- Upgrade older DBs: recommendations were global rows shared by every account.
 ALTER TABLE Recommendation ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES "User"(id) ON DELETE CASCADE;
 CREATE INDEX IF NOT EXISTS idx_recommendation_user ON Recommendation (user_id);
+-- Status vocabulary: open | acknowledged | dismissed. A card is never "applied" —
+-- acknowledging it only records that a human read it (no execution, no approval).
+UPDATE Recommendation SET status = 'acknowledged' WHERE status = 'applied';
 UPDATE Recommendation r SET user_id = m.user_id
   FROM Monitor m WHERE r.monitor_id = m.id AND r.user_id IS NULL;
 UPDATE Recommendation SET user_id = '00000000-0000-0000-0000-000000000001' WHERE user_id IS NULL;
@@ -175,15 +165,6 @@ CREATE TABLE IF NOT EXISTS ChangeEvent (
   status VARCHAR(50) DEFAULT 'open'
 );
 
-CREATE TABLE IF NOT EXISTS MappingFix (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  change_id UUID REFERENCES ChangeEvent(id),
-  fix_code TEXT,
-  proposed_by VARCHAR(255),
-  approved_by VARCHAR(255),
-  approved_at TIMESTAMPTZ,
-  status VARCHAR(50) DEFAULT 'pending'
-);
 
 CREATE TABLE IF NOT EXISTS AuditLog (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -200,10 +181,6 @@ CREATE INDEX IF NOT EXISTS idx_auditlog_user ON AuditLog (user_id);
 UPDATE AuditLog a SET user_id = m.user_id
   FROM incident i JOIN Monitor m ON m.id = i.monitor_id
   WHERE a.entity_type = 'incident' AND a.entity_id = i.id AND a.user_id IS NULL;
-UPDATE AuditLog a SET user_id = m.user_id
-  FROM RecoveryAction ra
-  JOIN incident i ON i.id = ra.incident_id JOIN Monitor m ON m.id = i.monitor_id
-  WHERE a.entity_type = 'recovery_action' AND a.entity_id = ra.id AND a.user_id IS NULL;
 UPDATE AuditLog a SET user_id = m.user_id
   FROM SchemaVersion sv JOIN Monitor m ON m.id = sv.monitor_id
   WHERE a.entity_type = 'schema_version' AND a.entity_id = sv.id AND a.user_id IS NULL;
@@ -337,7 +314,7 @@ INSERT INTO Incident (id, monitor_id, type, severity, title, probable_cause, sta
    '5xx error burst on Open-Meteo',
    '5xx burst (7 requests/5min)',
    'resolved',
-   '{"summary":"Upstream 5xx burst (7 requests/5min) on open-meteo.com; recovered by retry policy.","confidence":0.88,"ragUsed":3,"llm":false,"rules":{"type":"error","rule":"Upstream 5xx burst — the target returned server errors in a short window."}}'::jsonb,
+   '{"summary":"Upstream 5xx burst (7 requests/5min) on open-meteo.com; the burst cleared on its own and the incident was closed after review.","confidence":0.88,"ragUsed":3,"llm":false,"rules":{"type":"error","rule":"Upstream 5xx burst — the target returned server errors in a short window."}}'::jsonb,
    NOW() - INTERVAL '30 hours', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes')
 ON CONFLICT (id) DO NOTHING;
 
@@ -349,8 +326,8 @@ INSERT INTO IncidentEvent (id, incident_id, at, kind, actor, payload) VALUES
   ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '58 minutes', 'diagnosis', 'llm', '{"confidence":0.9,"ragUsed":5,"llm":true}'::jsonb),
   ('00000000-0000-0000-0000-000000000014', '00000000-0000-0000-0000-000000000008', NOW() - INTERVAL '26 hours', 'detected', 'system', '{"source":"dependency-checks","sslDaysLeft":12}'::jsonb),
   ('00000000-0000-0000-0000-000000000015', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours', 'detected', 'system', '{"source":"probe"}'::jsonb),
-  ('00000000-0000-0000-0000-000000000016', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4 minutes', 'executed', 'system', '{"kind":"retry"}'::jsonb),
-  ('00000000-0000-0000-0000-000000000017', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes', 'postcheck', 'system', '{"passed":true}'::jsonb)
+  ('00000000-0000-0000-0000-000000000016', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4 minutes', 'suggested', 'system', '{"kind":"retry","source":"rules"}'::jsonb),
+  ('00000000-0000-0000-0000-000000000017', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes', 'resolved', 'system', '{"by":"user"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
 -- Dependency checks (restcountries.com SSL expires in 12 days — §5.8)
@@ -380,10 +357,11 @@ INSERT INTO ChangeEvent (id, monitor_id, old_schema_id, new_schema_id, change_ty
    '00000000-0000-0000-0000-000000000031', '00000000-0000-0000-0000-000000000032', 'renamed', NOW() - INTERVAL '2 minutes', 'open')
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO MappingFix (id, change_id, fix_code, proposed_by, approved_by, approved_at, status) VALUES
-  ('00000000-0000-0000-0000-000000000034', '00000000-0000-0000-0000-000000000033',
-   'remap capital → capital_city; coerce population number→string', 'system', NULL, NULL, 'pending')
-ON CONFLICT (id) DO NOTHING;
+-- Seeded suggestion on the drift incident (what the suggestion service stores).
+UPDATE Incident
+SET suggestion = '{"kind":"field_mapping","title":"Remap capital to capital_city and re-publish the contract","summary":"The upstream renamed `capital` to `capital_city`, removed `flag`, and changed `population` from number to string. Map the renamed field, drop the removed one, and parse the population as a string; publish a new contract version so clients migrate.","detail":{"steps":["Map capital -> capital_city in the client contract.","Drop flag, or source it from another endpoint.","Parse population as string (it is no longer numeric).","Publish the new contract version so downstream consumers can migrate."],"mappings":[{"source_path":"$.capital_city","target_path":"$.capital","operation":"rename"}]},"confidence":0.9,"source":"rules","model":null,"generatedAt":"2026-01-01T00:00:00.000Z","appliesChanges":false}'::jsonb
+WHERE id = '00000000-0000-0000-0000-000000000006'
+  AND suggestion IS NULL;
 
 -- Audit trail (resolved incident)
 INSERT INTO AuditLog (id, entity_type, entity_id, action, actor, payload, user_id) VALUES
@@ -404,104 +382,6 @@ SELECT 'Setu schema + seed complete' AS result;
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('User') AND column_name = 'created_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE "User" ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Monitor') AND column_name = 'last_probed_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Monitor ALTER COLUMN last_probed_at TYPE TIMESTAMPTZ USING last_probed_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Monitor') AND column_name = 'created_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Monitor ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Probe') AND column_name = 'at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Probe ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Incident') AND column_name = 'opened_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Incident ALTER COLUMN opened_at TYPE TIMESTAMPTZ USING opened_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Incident') AND column_name = 'closed_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Incident ALTER COLUMN closed_at TYPE TIMESTAMPTZ USING closed_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('IncidentEvent') AND column_name = 'at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE IncidentEvent ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('RecoveryAction') AND column_name = 'executed_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE RecoveryAction ALTER COLUMN executed_at TYPE TIMESTAMPTZ USING executed_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('DependencyCheck') AND column_name = 'at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE DependencyCheck ALTER COLUMN at TYPE TIMESTAMPTZ USING at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('DependencyCheck') AND column_name = 'ssl_expires_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE DependencyCheck ALTER COLUMN ssl_expires_at TYPE TIMESTAMPTZ USING ssl_expires_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('Recommendation') AND column_name = 'created_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE Recommendation ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('SchemaVersion') AND column_name = 'created_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE SchemaVersion ALTER COLUMN created_at TYPE TIMESTAMPTZ USING created_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('ChangeEvent') AND column_name = 'detected_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE ChangeEvent ALTER COLUMN detected_at TYPE TIMESTAMPTZ USING detected_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND lower(table_name) = lower('MappingFix') AND column_name = 'approved_at'
-               AND data_type = 'timestamp without time zone') THEN
-    ALTER TABLE MappingFix ALTER COLUMN approved_at TYPE TIMESTAMPTZ USING approved_at AT TIME ZONE 'UTC';
-  END IF;
-END $$;
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND lower(table_name) = lower('AuditLog') AND column_name = 'timestamp'
                AND data_type = 'timestamp without time zone') THEN
     ALTER TABLE AuditLog ALTER COLUMN timestamp TYPE TIMESTAMPTZ USING timestamp AT TIME ZONE 'UTC';
@@ -514,3 +394,21 @@ DO $$ BEGIN
     ALTER TABLE Setting ALTER COLUMN updated_at TYPE TIMESTAMPTZ USING updated_at AT TIME ZONE 'UTC';
   END IF;
 END $$;
+
+-- ---------- Removal of the apply/rollback machinery (idempotent) ----------
+-- Old seed rows described an executed action + post-check. Rewrite them as the
+-- suggestion/resolve trail this product actually produces.
+UPDATE IncidentEvent SET kind = 'resolved', payload = '{"by":"user"}'::jsonb
+  WHERE kind = 'postcheck'
+    AND incident_id IN (SELECT id FROM Incident WHERE status = 'resolved');
+UPDATE IncidentEvent SET kind = 'suggested', payload = '{"kind":"retry","source":"rules"}'::jsonb
+  WHERE kind = 'executed';
+UPDATE Incident SET closed_at = opened_at + INTERVAL '1 hour'
+  WHERE status = 'resolved' AND closed_at IS NULL;
+-- Setu cannot read or modify the upstream codebase, so nothing it suggests can
+-- be executed against a monitor, verified with a post-check, or rolled back.
+-- The tables that modelled that flow are dropped. Incident.suggestion keeps the
+-- advice itself, and AuditLog keeps the trail.
+DROP TABLE IF EXISTS MappingFix;
+DROP TABLE IF EXISTS RecoveryAction;
+DROP TYPE IF EXISTS recovery_action_status;

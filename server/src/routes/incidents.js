@@ -5,25 +5,7 @@ const { requireAuth } = require('../middleware/auth')
 const { query } = require('../lib/db')
 const { toIso } = require('../lib/time')
 const diagnosisSvc = require('../services/diagnosis')
-const recoverySvc = require('../services/recovery')
-const ragPipeline = require('../services/ragPipeline')
-const settingsSvc = require('../services/settings')
-
-// ChangeEvent.change_type → the pipeline's change_type vocabulary
-// (dataset values: field_renamed | field_moved_or_nested | type_changed).
-const RAG_CHANGE_TYPE = {
-  renamed: 'field_renamed',
-  type_changed: 'type_changed',
-  removed: 'field_moved_or_nested',
-}
-
-function providerHost(rawUrl) {
-  try {
-    return new URL(rawUrl).hostname.toLowerCase()
-  } catch {
-    return null
-  }
-}
+const suggestionsSvc = require('../services/fixSuggestions')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -70,9 +52,7 @@ router.get('/', requireAuth, async (req, res, next) => {
     const where = `WHERE ${conds.join(' AND ')}`
     const { rows } = await query(
       `SELECT i.*, m.name AS monitor_name,
-              (SELECT COUNT(*)::int FROM recoveryaction ra WHERE ra.incident_id = i.id) AS action_count,
-              (SELECT status FROM recoveryaction ra WHERE ra.incident_id = i.id
-               ORDER BY COALESCE(ra.executed_at, 'epoch') DESC LIMIT 1) AS last_action_status
+              (i.suggestion IS NOT NULL) AS has_suggestion
        FROM incident i
        JOIN monitor m ON m.id = i.monitor_id
        ${where}
@@ -80,11 +60,11 @@ router.get('/', requireAuth, async (req, res, next) => {
        LIMIT 200`,
       params
     )
-    res.json(rows.map((r) => ({ ...toDto(r), actionCount: r.action_count, lastActionStatus: r.last_action_status })))
+    res.json(rows.map((r) => ({ ...toDto(r), hasSuggestion: r.has_suggestion })))
   } catch (e) { next(e) }
 })
 
-// GET /:id — incident + monitor + events + (drift context) + actions + diagnosis-on-demand
+// GET /:id — incident + monitor + events + drift context + suggested fix
 router.get('/:id', requireAuth, async (req, res, next) => {
   try {
     if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Incident not found' })
@@ -110,10 +90,10 @@ router.get('/:id', requireAuth, async (req, res, next) => {
       }
     }
 
-    const [events, actions] = await Promise.all([
-      query(`SELECT * FROM incidentevent WHERE incident_id = $1 ORDER BY at ASC`, [incident.id]),
-      recoverySvc.listForIncident(incident.id),
-    ])
+    const events = await query(
+      `SELECT * FROM incidentevent WHERE incident_id = $1 ORDER BY at ASC`,
+      [incident.id]
+    )
 
     // Drift context: change event + both schema versions + mapping fixes
     let drift = null
@@ -147,11 +127,9 @@ router.get('/:id', requireAuth, async (req, res, next) => {
 
       if (change.rows.length) {
         const ce = change.rows[0]
-        const [oldV, newV, fixes, ragEnabledSetting] = await Promise.all([
+        const [oldV, newV] = await Promise.all([
           query(`SELECT * FROM schemaversion WHERE id = $1`, [ce.old_schema_id]),
           query(`SELECT * FROM schemaversion WHERE id = $1`, [ce.new_schema_id]),
-          query(`SELECT * FROM mappingfix WHERE change_id = $1`, [ce.id]),
-          settingsSvc.getSetting('ragEnabled', req.session.userId),
         ])
         drift = {
           change: {
@@ -162,61 +140,13 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           },
           expected: oldV.rows[0] || null,
           detected: newV.rows[0] || null,
-          mappingFixes: fixes.rows,
         }
 
-        // RAG pipeline suggestion (FastAPI + Chroma + Groq). Respects Setting.ragEnabled,
-        // reuses cached suggestions stored on Incident.diagnosis.ragSuggestion, and avoids
-        // triggering new LLM calls for already-closed incidents.
-        const ragEnabled = ragEnabledSetting !== false
-        const useSynthetic =
-          process.env.NODE_ENV !== 'production' && process.env.RAG_ALLOW_SYNTHETIC_FIXTURES === 'true'
-        const cached = incident.diagnosis?.ragSuggestion
-        // A cached suggestion is only reusable while the RAG *source* is
-        // unchanged: same change event, same synthetic-fixture policy, same
-        // pipeline generation mode. Anything else is regenerated.
-        const cacheHit =
-          cached &&
-          cached.changeId === ce.id &&
-          Boolean(cached.synthetic) === useSynthetic &&
-          cached.suggestion &&
-          cached.pipelineUrl === (ragPipeline.baseUrl ? ragPipeline.baseUrl() : undefined)
-
-        if (!ragEnabled) {
-          drift.suggestion = null
-        } else if (cacheHit) {
-          drift.suggestion = cached.suggestion
-        } else if (['resolved', 'failed'].includes(incident.status)) {
-          drift.suggestion = null
-        } else {
-          const suggestion = await ragPipeline.suggestFix(
-            {
-              changeId: ce.id,
-              provider: useSynthetic ? null : providerHost(incident.monitor_url),
-              changeType: RAG_CHANGE_TYPE[ce.change_type] || 'field_renamed',
-              diffSummary: `${incident.title}${incident.probable_cause ? `. ${incident.probable_cause}` : ''}`,
-              expectedSchema: (oldV.rows[0] && oldV.rows[0].schema_json) || {},
-              observedSchema: (newV.rows[0] && newV.rows[0].schema_json) || {},
-            },
-            req.session.userId
-          )
-          drift.suggestion = suggestion
-          if (suggestion) {
-            const cachePayload = {
-              changeId: ce.id,
-              synthetic: useSynthetic,
-              pipelineUrl: ragPipeline.baseUrl(),
-              cachedAt: new Date().toISOString(),
-              suggestion,
-            }
-            await query(
-              `UPDATE incident
-               SET diagnosis = jsonb_set(COALESCE(diagnosis, '{}'::jsonb), '{ragSuggestion}', $2::jsonb, true)
-               WHERE id = $1`,
-              [incident.id, JSON.stringify(cachePayload)]
-            ).catch((err) => console.error('Failed to cache RAG suggestion:', err.message))
-          }
-        }
+        // Contract comparison only. The RAG pipeline's own fix suggestion is
+        // NOT called here any more: the drift page reads the one stored
+        // suggestion (Incident.suggestion) via POST /:id/suggest, so opening a
+        // page never triggers an LLM call. Wiring the pipeline into that
+        // endpoint is a separate, deferred task — see services/fixSuggestions.
       }
     }
 
@@ -235,9 +165,95 @@ router.get('/:id', requireAuth, async (req, res, next) => {
         actor: e.actor,
         payload: e.payload,
       })),
-      actions,
+      // The stored tentative fix (null until POST /:id/suggest runs).
+      suggestion: incident.suggestion ? suggestionsSvc.toDto(incident.suggestion) : null,
+      // Read-only contract history for the drift context.
       drift,
     })
+  } catch (e) { next(e) }
+})
+
+// POST /:id/suggest — generate (or regenerate) the tentative fix for this incident.
+// One LLM call, stored on the incident. Nothing is executed: Setu cannot read or
+// modify the upstream codebase, so the output is advice for the owning team.
+router.post('/:id/suggest', requireAuth, async (req, res, next) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Incident not found' })
+    const force = req.body?.force === true
+    const suggestion = await suggestionsSvc.suggest(req.params.id, req.session.userId, { force })
+    res.json({ suggestion })
+  } catch (e) {
+    if (e.status === 404) return res.status(404).json({ error: 'Incident not found' })
+    next(e)
+  }
+})
+
+// POST /:id/resolve — the human closes the incident once the upstream fix lands.
+// Reopen with POST /:id/reopen. These set status only; nothing is executed.
+router.post('/:id/resolve', requireAuth, async (req, res, next) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Incident not found' })
+    const { rows } = await query(
+      `UPDATE incident i SET status = 'resolved', closed_at = NOW()
+       FROM monitor m
+       WHERE i.id = $1 AND m.id = i.monitor_id AND m.user_id = $2
+         AND i.status <> 'resolved'
+       RETURNING i.id`,
+      [req.params.id, req.session.userId]
+    )
+    if (!rows.length) {
+      // Not ours → 404. Already resolved → idempotent no-op returning the full row.
+      const own = await query(
+        `SELECT i.*, m.name AS monitor_name FROM incident i JOIN monitor m ON m.id = i.monitor_id
+         WHERE i.id = $1 AND m.user_id = $2`,
+        [req.params.id, req.session.userId]
+      )
+      if (!own.rows.length) return res.status(404).json({ error: 'Incident not found' })
+      return res.json({ incident: toDto(own.rows[0]) })
+    }
+    await query(
+      `INSERT INTO incidentevent (incident_id, kind, actor, payload)
+       VALUES ($1, 'resolved', $2, $3::jsonb)`,
+      [req.params.id, req.session.userId, JSON.stringify({ by: 'user' })]
+    )
+    await query(
+      `INSERT INTO auditlog (entity_type, entity_id, action, actor, payload, user_id)
+       VALUES ('incident', $1, 'incident.resolve', $2, $3::jsonb, $4)`,
+      [req.params.id, req.session.userId, JSON.stringify({ status: 'resolved' }), req.session.userId]
+    )
+    const refreshed = await query(
+      `SELECT i.*, m.name AS monitor_name FROM incident i JOIN monitor m ON m.id = i.monitor_id
+       WHERE i.id = $1`,
+      [req.params.id]
+    )
+    res.json({ incident: toDto(refreshed.rows[0]) })
+  } catch (e) { next(e) }
+})
+
+// POST /:id/reopen — undo an accidental resolve.
+router.post('/:id/reopen', requireAuth, async (req, res, next) => {
+  try {
+    if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Incident not found' })
+    const { rows } = await query(
+      `UPDATE incident i SET status = 'open', closed_at = NULL
+       FROM monitor m
+       WHERE i.id = $1 AND m.id = i.monitor_id AND m.user_id = $2
+         AND i.status = 'resolved'
+       RETURNING i.id`,
+      [req.params.id, req.session.userId]
+    )
+    if (!rows.length) return res.status(404).json({ error: 'Incident is not resolved' })
+    await query(
+      `INSERT INTO incidentevent (incident_id, kind, actor, payload)
+       VALUES ($1, 'reopened', $2, $3::jsonb)`,
+      [req.params.id, req.session.userId, JSON.stringify({ by: 'user' })]
+    )
+    const refreshed = await query(
+      `SELECT i.*, m.name AS monitor_name FROM incident i JOIN monitor m ON m.id = i.monitor_id
+       WHERE i.id = $1`,
+      [req.params.id]
+    )
+    res.json({ incident: toDto(refreshed.rows[0]) })
   } catch (e) { next(e) }
 })
 

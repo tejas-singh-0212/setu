@@ -1,4 +1,4 @@
-// /api/recommendations (Part 2) — cards, apply (→ approval flow), dismiss.
+// /api/recommendations (Part 2) — cards, acknowledge, dismiss.
 
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
@@ -25,10 +25,11 @@ router.post('/', requireAuth, (req, res, next) => {
   send(res, next, () => recSvc.create({ monitorId, title, why, action, source }, req.session?.userId))
 })
 
-// POST /:id/apply — marks applied + returns a pending RecoveryAction (approval gate)
-router.post('/:id/apply', requireAuth, (req, res, next) => {
+// POST /:id/acknowledge — the card has been read. Nothing is executed, and
+// there is no /apply: "apply" would claim a power Setu does not have.
+router.post('/:id/acknowledge', requireAuth, (req, res, next) => {
   if (!UUID.test(req.params.id)) return res.status(404).json({ error: 'Recommendation not found' })
-  send(res, next, () => recSvc.apply(req.params.id, req.session?.userId))
+  send(res, next, () => recSvc.acknowledge(req.params.id, req.session?.userId))
 })
 
 // POST /:id/dismiss

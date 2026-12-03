@@ -120,7 +120,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         monitorName: resolved.monitor_name,
         openedAt: toIso(resolved.closed_at),
         time: timeAgo(resolved.closed_at),
-        kind: 'recovery',
+        kind: 'resolved',
       })
     }
 

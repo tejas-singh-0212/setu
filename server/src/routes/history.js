@@ -1,4 +1,4 @@
-// /api/history (Part 3, C4) — schema versions + audit trail, and schema rollback.
+// /api/history (Part 3, C4) — schema versions + audit trail. Read-only.
 
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
@@ -63,68 +63,8 @@ router.get('/', requireAuth, async (req, res, next) => {
   } catch (e) { next(e) }
 })
 
-// POST /rollback/:versionId — target becomes 'expected', its siblings 'superseded', + audit row.
-// The human confirmation happens client-side (rollback confirm overlay) before this is called.
-router.post('/rollback/:versionId', requireAuth, async (req, res, next) => {
-  if (!UUID.test(req.params.versionId)) return res.status(404).json({ error: 'Schema version not found' })
-  const actor = req.session?.userId || req.user?.id || 'system'
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const target = await client.query(
-      `SELECT sv.* FROM schemaversion sv
-       JOIN monitor m ON m.id = sv.monitor_id
-       WHERE sv.id = $1 AND m.user_id = $2
-       FOR UPDATE OF sv`,
-      [req.params.versionId, req.session.userId]
-    )
-    if (!target.rows.length) {
-      await client.query('ROLLBACK')
-      return res.status(404).json({ error: 'Schema version not found' })
-    }
-    const version = target.rows[0]
-    const previous = await client.query(
-      `SELECT id, version FROM schemaversion WHERE monitor_id = $1 AND status = 'expected' AND id <> $2`,
-      [version.monitor_id, version.id]
-    )
-    await client.query(
-      `UPDATE schemaversion SET status = 'superseded' WHERE monitor_id = $1 AND id <> $2`,
-      [version.monitor_id, version.id]
-    )
-    const updated = await client.query(
-      `UPDATE schemaversion SET status = 'expected' WHERE id = $1 RETURNING *`,
-      [version.id]
-    )
-    // The expected contract just moved — cached RAG suggestions on this
-    // monitor's open incidents no longer match it.
-    await client.query(
-      `UPDATE incident SET diagnosis = diagnosis - 'ragSuggestion'
-       WHERE monitor_id = $1 AND status NOT IN ('resolved', 'failed')
-         AND diagnosis ? 'ragSuggestion'`,
-      [version.monitor_id]
-    )
-    await client.query(
-      `INSERT INTO auditlog (entity_type, entity_id, action, actor, payload, user_id)
-       VALUES ('schema_version', $1, 'schema.rollback', $2, $3::jsonb, $4)`,
-      [
-        version.id,
-        actor,
-        JSON.stringify({
-          monitorId: version.monitor_id,
-          version: version.version,
-          previous: previous.rows.map((r) => ({ id: r.id, version: r.version })),
-        }),
-        req.session.userId,
-      ]
-    )
-    await client.query('COMMIT')
-    res.json(updated.rows[0])
-  } catch (e) {
-    await client.query('ROLLBACK').catch(() => {})
-    next(e)
-  } finally {
-    client.release()
-  }
-})
+// NOTE: the old POST /rollback/:versionId endpoint was removed with the
+// apply/rollback machinery. Setu cannot modify the upstream codebase, so it
+// cannot roll a contract back either — History is read-only.
 
 module.exports = router

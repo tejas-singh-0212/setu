@@ -1,4 +1,4 @@
-// GET /api/reports?range=7d|30d|90d (Part 3) — stats, recovery effectiveness, incident history.
+// GET /api/reports?range=7d|30d|90d (Part 3) — stats, suggestion coverage, incident history.
 
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')

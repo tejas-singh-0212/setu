@@ -7,7 +7,6 @@ const { query, pool } = require('../lib/db')
 const DEFAULTS = {
   latencyThresholdMs: 1000,
   consecutiveSlow: 3,
-  maxRecoveryPerHour: 3,
   requireApproval: true,
   dryRunDefault: true,
   probeIntervalDefault: 60,
@@ -18,7 +17,6 @@ const DEFAULTS = {
 const WRITABLE = {
   latencyThresholdMs: (v) => Number.isInteger(v) && v >= 100 && v <= 10000,
   consecutiveSlow: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
-  maxRecoveryPerHour: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
   probeIntervalDefault: (v) => [30, 60, 120, 300].includes(v),
   ragEnabled: (v) => typeof v === 'boolean',
 }

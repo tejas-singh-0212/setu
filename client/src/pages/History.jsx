@@ -1,11 +1,12 @@
 // History & Reports — context.md §5.10 (Part 3).
-// Section B (Reports) on top, Section A (schema history + rollback, ported from v1 history.html) below.
+// Section B (Reports) on top, Section A (schema history, read-only) below.
+// Nothing here changes the upstream: incidents are closed by a human, and
+// contract snapshots are reference material only.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { AppLayout, StatCard, Pill, Skeleton, ErrorState, Overlay } from '../components'
-import { get, post } from '../lib/api'
-import { formatTime, timeValue } from '../lib/time'
+import { AppLayout, Pill, Skeleton, ErrorState } from '../components'
+import { get } from '../lib/api'
+import { formatTime } from '../lib/time'
 
 const REPORT_RANGES = ['7d', '30d', '90d']
 const TYPE_PILL = { drift: 'bad', latency: 'warn', error: 'bad', dependency: 'warn' }
@@ -29,261 +30,53 @@ function downloadFile(name, content, type) {
   URL.revokeObjectURL(url)
 }
 
-// ---------- Recovery effectiveness chart (intelligent vs static) ----------
+// ---------- Fix-suggestion coverage ----------
+// Setu proposes fixes but cannot execute them, so there is no success rate to
+// chart. What is measurable: how many incidents came with a suggested fix.
 
-function EffectivenessChart({ effectiveness }) {
-  // No executed recovery actions in this range → show an honest empty state
-  // instead of the fixed benchmark values (they looked like mock data).
-  if (effectiveness.intelligentBasis !== 'measured') {
+function CoverageCard({ coverage }) {
+  const pct = coverage?.coverage ?? 0
+  const total = coverage?.incidents ?? 0
+  if (!total) {
     return (
       <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center">
-        <p className="text-sm font-semibold text-ink">No measured effectiveness yet</p>
+        <p className="text-sm font-semibold text-ink">No incidents in this range</p>
         <p className="text-xs text-muted mt-1.5 max-w-md mx-auto">
-          Approve a recovery action from an incident — after its post-check runs, this
-          chart fills with real pass/fail results for the selected range.
+          When an incident opens, Setu can attach a suggested fix. Coverage appears here for the selected range.
         </p>
       </div>
     )
   }
-  const bars = [
-    { label: 'Intelligent recovery', value: effectiveness.intelligent, className: 'fill-brand' },
-    { label: 'Static rules (reference)', value: effectiveness.static, className: 'fill-slate-400' },
-  ]
-  const X0 = 170
-  const X1 = 700
   return (
     <div>
-      <svg
-        viewBox="0 0 760 130"
-        className="w-full h-auto"
-        role="img"
-        aria-label={`Recovery success rate: intelligent recovery ${effectiveness.intelligent}%, static rules ${effectiveness.static}%.`}
-      >
-        <g className="stroke-slate-200" strokeWidth="1">
-          {[0, 25, 50, 75, 100].map((t) => (
-            <line key={t} x1={X0 + ((X1 - X0) * t) / 100} y1="10" x2={X0 + ((X1 - X0) * t) / 100} y2="104" strokeDasharray={t ? '2 4' : undefined} />
-          ))}
-        </g>
-        <g className="fill-muted text-[11px]" textAnchor="middle">
-          {[0, 25, 50, 75, 100].map((t) => <text key={t} x={X0 + ((X1 - X0) * t) / 100} y="122">{t}%</text>)}
-        </g>
-        {bars.map((b, i) => {
-          const y = 18 + i * 44
-          const w = ((X1 - X0) * Math.max(0, Math.min(100, b.value))) / 100
-          return (
-            <g key={b.label}>
-              <text x={X0 - 12} y={y + 20} textAnchor="end" className="fill-ink text-[13px] font-medium">{b.label}</text>
-              <rect x={X0} y={y} width={w} height="30" rx="6" className={b.className} />
-              {w > 420 ? (
-                <text x={X0 + w - 10} y={y + 20} textAnchor="end" className="fill-white text-[13px] font-bold">{b.value}% success</text>
-              ) : (
-                <text x={X0 + w + 8} y={y + 20} className="fill-ink text-[13px] font-bold">{b.value}% success</text>
-              )}
-            </g>
-          )
-        })}
-      </svg>
-      <p className="text-xs text-muted mt-2">
-        {effectiveness.intelligentBasis === 'measured'
-          ? `Intelligent: ${effectiveness.sample.verified} of ${effectiveness.sample.executed} executed recovery actions passed their post-check.`
-          : 'Intelligent: benchmark value — no recovery actions were executed in this range yet.'}{' '}
-        Static: {effectiveness.staticBasis}.
+      <div className="flex items-baseline gap-3">
+        <p className="text-3xl font-bold text-ink">{pct}%</p>
+        <p className="text-sm text-muted">
+          {coverage.withSuggestion} of {total} incident{total === 1 ? '' : 's'} have a suggested fix
+        </p>
+      </div>
+      <div className="mt-3 h-2.5 rounded-full bg-slate-100 overflow-hidden" role="img" aria-label={`${pct}% of incidents have a suggested fix`}>
+        <div className="h-full bg-brand rounded-full" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="flex flex-wrap gap-2 mt-4">
+        <Pill variant="ai">{coverage.fromLlm} generated by LLM</Pill>
+        <Pill variant="neutral">{coverage.withSuggestion - coverage.fromLlm} from rules</Pill>
+      </div>
+      <p className="text-xs text-muted mt-3">
+        Suggestions are advice only — Setu never applies a fix to the upstream.
       </p>
     </div>
   )
 }
 
-// ---------- Section B: Reports ----------
-
-function ReportsPanel() {
-  const [range, setRange] = useState('7d')
-  const [report, setReport] = useState(null)
-  const [error, setError] = useState(null)
-
-  const load = useCallback(async () => {
-    setError(null)
-    setReport(null)
-    try {
-      setReport(await get(`/api/reports?range=${range}`))
-    } catch (e) {
-      setError(e)
-    }
-  }, [range])
-
-  useEffect(() => { load() }, [load])
-
-  return (
-    <section className="space-y-6" aria-labelledby="reports-title">
-      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
-        <div>
-          <p className="text-xs font-bold tracking-widest text-muted uppercase">Maintenance history / Reports</p>
-          <h1 id="reports-title" className="text-2xl md:text-3xl font-bold tracking-tight text-ink mt-1">History &amp; Reports</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex bg-surface border border-slate-200 rounded-lg p-1" role="group" aria-label="Report range">
-            {REPORT_RANGES.map((r) => (
-              <button
-                key={r}
-                type="button"
-                aria-pressed={r === range}
-                onClick={() => setRange(r)}
-                className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-white' : 'font-medium text-muted hover:text-ink'}`}
-              >
-                {r}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {error ? (
-        <div className="card"><ErrorState onRetry={load} /></div>
-      ) : !report ? (
-        <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} type="card" />)}</div>
-          <Skeleton type="card" />
-        </>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <StatCard label={`INCIDENTS (${range.toUpperCase()})`} value={report.stats.incidents} />
-            <StatCard label="AUTO-RECOVERED" value={report.stats.autoRecovered} />
-            <StatCard label="MANUAL APPROVALS" value={report.stats.manualApprovals} />
-            <StatCard label="MTTR" value={fmtMinutes(report.stats.mttrMinutes)}>
-              {report.stats.mttrMinutes === null && 'No resolved incidents yet'}
-            </StatCard>
-          </div>
-
-          <div className="card">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <h2 className="text-lg font-semibold text-ink">Recovery effectiveness</h2>
-              <Pill variant="neutral">Last {range}</Pill>
-            </div>
-            <EffectivenessChart effectiveness={report.effectiveness} />
-          </div>
-
-          <div className="card !p-0 overflow-hidden">
-            <div className="flex items-center justify-between gap-3 p-5 border-b border-slate-200">
-              <h2 className="text-lg font-semibold text-ink">Incident history</h2>
-              <Pill variant="neutral">{report.history.length} incident{report.history.length === 1 ? '' : 's'}</Pill>
-            </div>
-            {report.history.length === 0 ? (
-              <p className="text-sm text-muted p-6 text-center">No incidents in the last {range}.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="table-base !border-0">
-                  <thead>
-                    <tr>
-                      <th scope="col">DATE</th>
-                      <th scope="col">MONITOR</th>
-                      <th scope="col">TYPE</th>
-                      <th scope="col">DIAGNOSIS</th>
-                      <th scope="col">ACTION TAKEN</th>
-                      <th scope="col">POST-CHECK</th>
-                      <th scope="col">DURATION</th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-sm">
-                    {report.history.map((r) => (
-                      <tr key={r.id}>
-                        <td className="whitespace-nowrap">{fmtDate(r.openedAt)}</td>
-                        <td className="font-medium text-ink">{r.monitorName}</td>
-                        <td><Pill variant={TYPE_PILL[r.type] || 'neutral'}>{r.type}</Pill></td>
-                        <td className="max-w-xs">{r.diagnosis || <span className="text-muted">—</span>}</td>
-                        <td>{r.action ? <span className="font-mono text-xs">{r.action.kind} · {r.action.status}</span> : <span className="text-muted">None</span>}</td>
-                        <td>
-                          {r.postCheck === null ? <Pill variant="neutral">Not run</Pill> : r.postCheck ? <Pill variant="ok">Pass</Pill> : <Pill variant="bad">Fail</Pill>}
-                        </td>
-                        <td>{r.durationMinutes === null ? <span className="text-muted">{r.status}</span> : fmtMinutes(r.durationMinutes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-    </section>
-  )
-}
-
-// ---------- Section A: Schema history & rollback ----------
+// ---------- Section A: Schema history (read-only) ----------
 
 const EVENT = {
   expected: { label: 'Approved & Live', variant: 'ok' },
   superseded: { label: 'Superseded', variant: 'warn' },
 }
 
-function RollbackOverlay({ target, current, onClose }) {
-  const navigate = useNavigate()
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState(null)
-
-  const confirm = async () => {
-    setBusy(true)
-    setErr(null)
-    try {
-      await post(`/api/history/rollback/${target.id}`)
-      navigate('/dashboard')
-    } catch (e) {
-      setErr('Rollback failed — nothing was changed. Try again.')
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Overlay isOpen onClose={onClose}>
-      <div className="flex items-start justify-between gap-4 pb-5 border-b border-slate-200">
-        <div className="flex-1">
-          <Pill variant="warn">Rollback Verification</Pill>
-          <h2 className="text-xl font-bold text-ink mt-3">Confirm Schema Rollback</h2>
-          <p className="text-sm text-muted mt-2">Review the target snapshot before restoring the previous schema version.</p>
-        </div>
-        <button type="button" className="btn-secondary !p-2 shrink-0" onClick={onClose} aria-label="Close">✕</button>
-      </div>
-
-      <p className="text-xs font-bold uppercase tracking-wider text-muted mt-5 mb-3">Rollback Target</p>
-      <div className="border border-slate-200 rounded-xl p-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-lg font-bold text-ink font-mono">#{target.id.slice(-8)}</p>
-            <p className="text-sm text-muted mt-1">{target.monitorName}</p>
-          </div>
-          <Pill variant="warn">{target.version}</Pill>
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-5 pt-4 border-t border-slate-200">
-          <div>
-            <p className="text-xs text-muted">Current Version</p>
-            <p className="text-sm font-semibold text-ink mt-1">{current?.version || '—'}</p>
-          </div>
-          <div>
-            <p className="text-xs text-muted">Target Version</p>
-            <p className="text-sm font-semibold text-ink mt-1">{target.version}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="mt-5 border border-warn rounded-xl p-4">
-        <p className="text-sm font-semibold text-ink">Review before proceeding</p>
-        <p className="text-xs text-muted mt-2">
-          This restores the selected schema as the expected contract and marks other versions superseded. The rollback is recorded in the audit log.
-        </p>
-      </div>
-
-      {err && <p className="text-sm text-bad mt-4" role="alert">{err}</p>}
-
-      <div className="grid grid-cols-2 gap-3 mt-6">
-        <button type="button" className="btn-secondary w-full" onClick={onClose}>Cancel</button>
-        <button type="button" className="btn-primary w-full disabled:opacity-50" onClick={confirm} disabled={busy}>
-          {busy ? 'Rolling back…' : 'Confirm Rollback'}
-        </button>
-      </div>
-    </Overlay>
-  )
-}
-
-function SchemaHistory({ data, onRollback }) {
+function SchemaHistory({ data }) {
   const monitors = useMemo(() => {
     const map = new Map()
     for (const v of data.versions) if (!map.has(v.monitorId)) map.set(v.monitorId, v.monitorName)
@@ -299,7 +92,7 @@ function SchemaHistory({ data, onRollback }) {
   if (!versions.length) {
     return (
       <section className="card">
-        <h2 className="text-lg font-bold text-ink">Schema History &amp; Rollback Points</h2>
+        <h2 className="text-lg font-bold text-ink">Schema History</h2>
         <p className="text-sm text-muted mt-2">No schema snapshots recorded yet. Snapshots appear once an API monitor's contract is captured.</p>
       </section>
     )
@@ -315,9 +108,9 @@ function SchemaHistory({ data, onRollback }) {
     <section className="space-y-6" aria-labelledby="schema-title">
       <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
         <div>
-          <p className="text-xs font-bold tracking-widest text-muted uppercase">Auditing Engine / Rollback Ledger</p>
-          <h2 id="schema-title" className="text-2xl font-bold tracking-tight text-ink mt-1">Schema History &amp; Rollback Points</h2>
-          <p className="text-sm text-muted mt-1">Track upstream schema evolutions, human approvals, and 1-click rollback snapshots.</p>
+          <p className="text-xs font-bold tracking-widest text-muted uppercase">Auditing Engine / Contract Ledger</p>
+          <h2 id="schema-title" className="text-2xl font-bold tracking-tight text-ink mt-1">Schema History</h2>
+          <p className="text-sm text-muted mt-1">Every contract Setu has observed for an upstream API, newest first. Read-only reference.</p>
         </div>
         {monitors.length > 1 && (
           <select
@@ -427,13 +220,13 @@ function SchemaHistory({ data, onRollback }) {
             ) : (
               <div className="rounded-lg border border-slate-200 p-3 space-y-3 text-xs">
                 <div>
-                  <p className="font-bold uppercase text-muted mb-2">Restored by rollback</p>
+                  <p className="font-bold uppercase text-muted mb-2">Fields not in the live contract</p>
                   {added.length ? added.map((f) => (
                     <p key={f} className="flex items-center gap-2"><span className="text-ok font-bold">+</span><code className="text-ok">{f}</code></p>
                   )) : <p className="text-muted">None</p>}
                 </div>
                 <div className="border-t border-slate-200 pt-3">
-                  <p className="font-bold uppercase text-muted mb-2">Dropped by rollback</p>
+                  <p className="font-bold uppercase text-muted mb-2">Live fields missing here</p>
                   {removed.length ? removed.map((f) => (
                     <p key={f} className="flex items-center gap-2"><span className="text-bad font-bold">−</span><code className="text-bad">{f}</code></p>
                   )) : <p className="text-muted">None</p>}
@@ -441,10 +234,13 @@ function SchemaHistory({ data, onRollback }) {
               </div>
             )}
           </div>
-          <button type="button" className="btn-primary w-full disabled:opacity-50" disabled={isCurrent} onClick={() => onRollback(selected, current)}>
-            {isCurrent ? 'Currently live' : `Prepare Rollback to ${selected.version}`}
-          </button>
-          <p className="text-xs text-muted text-center mt-3">Requires human confirmation</p>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs text-muted">
+              {isCurrent
+                ? 'This snapshot is the live contract.'
+                : 'Setu only records contracts it observes. Switching the live contract happens in the upstream codebase.'}
+            </p>
+          </div>
         </aside>
       </div>
     </section>
@@ -488,7 +284,6 @@ function AuditTrail({ audit }) {
 export default function History() {
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
-  const [rollback, setRollback] = useState(null) // { target, current }
 
   const load = useCallback(async () => {
     setError(null)
@@ -501,17 +296,6 @@ export default function History() {
 
   useEffect(() => { load() }, [load])
 
-  // Quick Revert = most recent superseded version of the first monitor that has a live contract.
-  const quickRevert = useMemo(() => {
-    if (!data) return null
-    const current = data.versions.find((v) => v.status === 'expected')
-    if (!current) return null
-    const prev = data.versions
-      .filter((v) => v.monitorId === current.monitorId && v.status !== 'expected')
-      .sort((a, b) => timeValue(b.createdAt) - timeValue(a.createdAt))[0]
-    return prev ? { target: prev, current } : null
-  }, [data])
-
   return (
     <AppLayout dataPage="history">
       <div className="space-y-10 pb-28">
@@ -523,7 +307,7 @@ export default function History() {
           <div className="space-y-4"><Skeleton lines={2} width="40%" /><Skeleton type="card" /></div>
         ) : (
           <>
-            <SchemaHistory data={data} onRollback={(target, current) => setRollback({ target, current })} />
+            <SchemaHistory data={data} />
             <AuditTrail audit={data.audit} />
           </>
         )}
@@ -535,7 +319,7 @@ export default function History() {
           <div className="max-w-5xl mx-auto bg-surface border border-slate-200 rounded-xl shadow-lg px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-ok" aria-hidden="true" />
-              <span className="text-sm font-semibold text-ink">Rollback snapshot engine ready</span>
+              <span className="text-sm font-semibold text-ink">Read-only ledger · {data.versions.length} snapshot{data.versions.length === 1 ? '' : 's'}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -545,20 +329,12 @@ export default function History() {
               >
                 ↓ Download Audit Bundle
               </button>
-              <button
-                type="button"
-                className="btn-primary !py-2 !px-3 text-xs disabled:opacity-50"
-                disabled={!quickRevert}
-                onClick={() => setRollback(quickRevert)}
-              >
-                ↶ Quick Revert{quickRevert ? ` (${quickRevert.target.version})` : ''}
-              </button>
+
             </div>
           </div>
         </div>
       )}
 
-      {rollback && <RollbackOverlay target={rollback.target} current={rollback.current} onClose={() => setRollback(null)} />}
     </AppLayout>
   )
 }
