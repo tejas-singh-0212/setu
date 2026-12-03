@@ -45,7 +45,7 @@ function Timeline({ events }) {
           </p>
           <p className="text-xs text-slate-500">
             {e.kind === 'suggested'
-              ? `Tentative fix generated (${e.payload?.source === 'llm' ? 'LLM' : 'rules'}) — not applied`
+              ? `${e.payload?.count > 1 ? `${e.payload.count} remedies` : 'Remedy'} generated (${e.payload?.source === 'llm' ? 'LLM' : 'rules'}) — not applied`
               : e.kind === 'note' && e.payload?.message
                 ? e.payload.message
                 : e.actor ? `by ${e.actor === 'system' ? 'Setu' : e.actor}` : ''}
@@ -56,16 +56,15 @@ function Timeline({ events }) {
   )
 }
 
-function SuggestPanel({ incident, onDone }) {
+function SuggestPanel({ incident, suggestion, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
-  const resolved = incident.status === 'resolved'
 
-  const suggest = async () => {
+  const suggest = async (force) => {
     setBusy(true)
     setError(null)
     try {
-      await post(`/incidents/${incident.id}/suggest`)
+      await post(`/incidents/${incident.id}/suggest`, force ? { force: true } : {})
       onDone()
     } catch (e) {
       setError(e.message)
@@ -74,24 +73,26 @@ function SuggestPanel({ incident, onDone }) {
     }
   }
 
+  const top = suggestion?.remedies?.[0]
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4">
-      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Suggested fix</h4>
-      {incident.suggestion ? (
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Suggested remedies</h4>
+      {top ? (
         <>
-          <p className="text-sm font-semibold text-ink">{incident.suggestion.title}</p>
-          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{incident.suggestion.summary}</p>
+          <p className="text-sm font-semibold text-ink">{top.title}</p>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{top.why}</p>
           <p className="text-xs text-slate-400 mt-2">
-            {incident.suggestion.source === 'llm' ? 'LLM' : 'Rules'} · suggested only, nothing applied
+            {suggestion.count > 1 ? `Best of ${suggestion.count} · ` : ''}
+            {suggestion.source === 'llm' ? 'LLM' : 'Rules'} · suggested only, nothing applied
           </p>
         </>
       ) : (
-        <p className="text-sm text-slate-500">No suggestion yet for this incident.</p>
+        <p className="text-sm text-slate-500">No remedies yet for this incident.</p>
       )}
       {error && <p className="text-sm text-bad mt-2" role="alert">{error}</p>}
       <div className="flex flex-wrap gap-2 mt-3">
-        <button className="btn-primary text-xs" onClick={suggest} disabled={busy}>
-          {busy ? 'Generating…' : incident.suggestion ? 'Regenerate suggestion' : 'Suggest a fix'}
+        <button className="btn-primary text-xs" onClick={() => suggest(Boolean(suggestion))} disabled={busy}>
+          {busy ? 'Generating…' : suggestion ? 'Regenerate' : 'Generate 3 remedies'}
         </button>
         <span className="pill-neutral self-center">Advisory only · Setu cannot apply changes</span>
       </div>
@@ -119,7 +120,7 @@ function ExpandedRow({ incidentId, onClose, onChanged }) {
   if (error) return <div className="px-4 py-4"><ErrorState onRetry={() => setError(null)} /></div>
   if (!detail) return <div className="px-4 py-4"><Skeleton lines={4} /></div>
 
-  const { incident, events } = detail
+  const { incident, events, suggestion } = detail
   const diagnosis = incident.diagnosis
 
   return (
@@ -132,14 +133,14 @@ function ExpandedRow({ incidentId, onClose, onChanged }) {
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <div className="flex items-center justify-between mb-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Diagnosis</h4>
-            {diagnosis?.llm && <Pill variant="ai">AI · LLM + RAG</Pill>}
+            {diagnosis?.llm && <Pill variant="ai">AI · LLM</Pill>}
           </div>
           {diagnosis?.summary ? (
             <>
               <p className="text-sm text-ink leading-relaxed">{diagnosis.summary}</p>
               <p className="text-xs text-slate-500 mt-2">
                 Confidence {Math.round((diagnosis.confidence || 0) * 100)}%
-                {diagnosis.ragUsed ? ` · RAG: ${diagnosis.ragUsed} similar incidents` : ' · rules-only'}
+                {diagnosis.llm ? ' · LLM narrative' : ' · rules-only'}
               </p>
             </>
           ) : (
@@ -147,7 +148,7 @@ function ExpandedRow({ incidentId, onClose, onChanged }) {
           )}
         </div>
 
-        <SuggestPanel incident={incident} onDone={onChanged} />
+        <SuggestPanel incident={incident} suggestion={suggestion} onDone={onChanged} />
 
         <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-3">
           <div>

@@ -1,9 +1,10 @@
 // Incident diagnosis — context.md §5.6, revised.
 //
 // Setu monitors an API it does not own: it can see the response contract but it
-// cannot read or modify the upstream codebase. So this page shows a *tentative*
-// fix and nothing else. There is no approve button, no execution, no post-check
-// and no rollback — those implied powers Setu does not have.
+// cannot read or modify the upstream codebase. So this page shows three
+// suggested remedies and nothing else. There is no approve button, no
+// execution, no post-check and no rollback — those implied powers Setu does
+// not have.
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -105,9 +106,71 @@ const KIND_LABEL = {
   schema_update: 'Contract update',
   retry: 'Retry with backoff',
   timeout: 'Timeout',
-  cache: 'Cache',
   interval: 'Polling interval',
   manual: 'Manual investigation',
+}
+
+// Why the cards come from the rules engine instead of the model.
+const FALLBACK_NOTE = {
+  not_configured: 'No LLM key is configured on the server, so these come from the built-in rules.',
+  rate_limited: 'The LLM rate limit was reached, so these come from the built-in rules.',
+  timeout: 'The LLM did not answer in time, so these come from the built-in rules.',
+  invalid_output: 'The LLM reply did not pass validation, so these come from the built-in rules.',
+}
+const fallbackNote = (reason) =>
+  FALLBACK_NOTE[reason] || 'The LLM was unavailable, so these come from the built-in rules.'
+
+function RemedyCard({ remedy }) {
+  const best = remedy.rank === 1
+  return (
+    <article className={`card flex flex-col ${best ? '!border-brand/40' : ''}`}>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <span className={best ? 'pill-ai' : 'pill-neutral'}>{best ? '1 · Best fit' : remedy.rank}</span>
+        <Pill variant="neutral">{KIND_LABEL[remedy.kind] || remedy.kind}</Pill>
+      </div>
+
+      <h3 className="text-base font-semibold text-ink leading-snug">{remedy.title}</h3>
+
+      <div className="mt-3 rounded-lg bg-slate-50 border border-slate-100 px-3.5 py-2.5">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Why it fits</p>
+        <p className="text-sm text-slate-600">{remedy.why}</p>
+      </div>
+
+      {remedy.mappings?.length > 0 && (
+        <div className="mt-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Field mappings</p>
+          <ul className="space-y-1">
+            {remedy.mappings.map((m) => (
+              <li key={`${m.source_path}-${m.target_path}`} className="font-mono text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
+                {m.source_path} → {m.target_path} ({m.operation})
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {remedy.steps?.length > 0 && (
+        <div className="mt-3">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Steps</p>
+          <ol className="list-decimal list-inside space-y-1 text-sm text-slate-600">
+            {remedy.steps.map((step, i) => <li key={i}>{step}</li>)}
+          </ol>
+        </div>
+      )}
+
+      {remedy.tradeoff && (
+        <p className="text-xs text-slate-500 mt-3">
+          <span className="font-semibold text-slate-600">Trade-off: </span>{remedy.tradeoff}
+        </p>
+      )}
+
+      <div className="mt-auto pt-4 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        {remedy.confidence != null
+          ? <span className="pill-neutral">Confidence {Math.round(remedy.confidence * 100)}%</span>
+          : <span className="pill-neutral">Rules-based</span>}
+      </div>
+    </article>
+  )
 }
 
 // ---------- page ----------
@@ -146,15 +209,16 @@ export default function IncidentDiagnosis() {
 
   useEffect(() => { load() }, [load])
 
-  // Generate (or regenerate) the tentative fix. One LLM call, stored on the
+  // Generate (or regenerate) the three remedies. One LLM call, stored on the
   // incident; nothing is applied.
   const suggest = async (force) => {
     setBusy(true)
     setNotice(null)
     try {
-      await post(`/incidents/${detail.incident.id}/suggest`, force ? { force: true } : {})
+      const res = await post(`/incidents/${detail.incident.id}/suggest`, force ? { force: true } : {})
       await load()
-      setNotice('Suggested fix generated.')
+      const n = res?.suggestion?.count
+      setNotice(n ? `${n} remedies generated.` : 'Remedies generated.')
     } catch (e) {
       setNotice(e.message)
     } finally {
@@ -214,6 +278,7 @@ export default function IncidentDiagnosis() {
   const diagnosis = incident.diagnosis
   const rows = drift ? buildRows(drift.expected, drift.detected, drift.changes) : []
   const isResolved = incident.status === 'resolved'
+  const hasVersions = Boolean(drift?.expected)
 
   return (
     <AppLayout dataPage="diff">
@@ -223,7 +288,7 @@ export default function IncidentDiagnosis() {
           <span className="text-brand font-bold" aria-hidden="true">🛡</span>
           <span>
             <strong>Read-only:</strong> Setu does not own this API. It detects the change and
-            suggests a fix — the fix itself has to be made in the upstream codebase.
+            suggests remedies — the fix itself has to be made in the upstream codebase.
           </span>
         </div>
         <button className="btn-secondary text-xs" onClick={() => navigate('/incidents')}>← Incidents</button>
@@ -257,7 +322,7 @@ export default function IncidentDiagnosis() {
 
       {notice && <p className="text-sm text-brand mb-4" role="status">{notice}</p>}
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5">
+      <div className={hasVersions ? 'grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5' : 'block'}>
         <div className="space-y-5">
           {/* Contract diff */}
           {drift && (
@@ -307,7 +372,7 @@ export default function IncidentDiagnosis() {
           <section className="card">
             <div className="flex items-center justify-between mb-2">
               <h2 className="font-bold text-ink">Probable Root Cause</h2>
-              <Pill variant="ai">AI · LLM + RAG</Pill>
+              <Pill variant={diagnosis?.llm ? 'ai' : 'neutral'}>{diagnosis?.llm ? 'AI · LLM' : 'Rules'}</Pill>
             </div>
             <p className="text-sm text-ink leading-relaxed">
               {diagnosis?.summary || incident.probableCause || 'Diagnosis running…'}
@@ -316,82 +381,14 @@ export default function IncidentDiagnosis() {
               <span className="pill-neutral">
                 Confidence {diagnosis ? `${Math.round((diagnosis.confidence || 0) * 100)}%` : '—'}
               </span>
-              {diagnosis?.ragUsed > 0 && (
-                <span className="pill-ai">RAG: {diagnosis.ragUsed} similar incidents</span>
-              )}
-              {diagnosis && !diagnosis.ragUsed && <span className="pill-neutral">rules-only</span>}
+              {diagnosis && !diagnosis.llm && <span className="pill-neutral">rules-only</span>}
             </div>
           </section>
         </div>
 
-        <div className="space-y-5">
-          {/* Suggested fix — read-only */}
-          <section className="card">
-            <div className="flex items-start justify-between gap-3 mb-1">
-              <h2 className="font-bold text-ink">Suggested fix</h2>
-              {suggestion && (
-                <Pill variant={suggestion.source === 'rules' ? 'neutral' : 'ai'}>
-                  {suggestion.source === 'llm' ? 'LLM' : suggestion.source === 'rag' ? 'RAG' : 'Rules'}
-                </Pill>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 mb-4">
-              A starting point for the team that owns the upstream — Setu cannot apply it.
-            </p>
-
-            {!suggestion ? (
-              <button className="btn-primary w-full" onClick={() => suggest(false)} disabled={busy}>
-                {busy ? 'Generating…' : 'Suggest a fix'}
-              </button>
-            ) : (
-              <>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{KIND_LABEL[suggestion.kind] || suggestion.kind}</p>
-                <h3 className="text-base font-semibold text-ink mt-1">{suggestion.title}</h3>
-                <p className="text-sm text-slate-600 mt-2 leading-relaxed">{suggestion.summary}</p>
-
-                {suggestion.detail?.mappings?.length > 0 && (
-                  <div className="mt-4">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Field mappings</p>
-                    <ul className="space-y-1">
-                      {suggestion.detail.mappings.map((m) => (
-                        <li key={`${m.source_path}-${m.target_path}`} className="font-mono text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
-                          {m.source_path} → {m.target_path} ({m.operation})
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {suggestion.detail?.steps?.length > 0 && (
-                  <div className="mt-4">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Steps</p>
-                    <ol className="list-decimal list-inside space-y-1 text-sm text-slate-600">
-                      {suggestion.detail.steps.map((step, i) => <li key={i}>{step}</li>)}
-                    </ol>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2 mt-4 text-xs text-slate-500">
-                  {suggestion.confidence != null && (
-                    <span className="pill-neutral">Confidence {Math.round(suggestion.confidence * 100)}%</span>
-                  )}
-                  {suggestion.model && <span className="pill-neutral">{suggestion.model}</span>}
-                  <span>Generated {formatTime(suggestion.generatedAt)}</span>
-                </div>
-
-                <p className="text-xs text-slate-400 mt-3 border-t border-slate-100 pt-3">
-                  Suggested only — Setu cannot read or modify the upstream codebase.
-                </p>
-
-                <button className="btn-secondary w-full mt-3" onClick={() => suggest(true)} disabled={busy}>
-                  {busy ? 'Regenerating…' : 'Regenerate suggestion'}
-                </button>
-              </>
-            )}
-          </section>
-
-          {/* Contract versions (read-only) */}
-          {drift?.expected && (
+        {hasVersions && (
+          <div className="space-y-5 mt-5 lg:mt-0">
+            {/* Contract versions (read-only) */}
             <section className="card">
               <h2 className="font-bold text-ink mb-2">Contract versions</h2>
               <p className="text-xs text-slate-500 mb-3">Reference only — Setu does not switch or roll these back.</p>
@@ -409,9 +406,59 @@ export default function IncidentDiagnosis() {
                 Open history →
               </button>
             </section>
+          </div>
+        )}
+      </div>
+
+      {/* Suggested remedies — three options for the owning team, advice only */}
+      <section className="card mt-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
+          <div>
+            <h2 className="font-bold text-ink">Suggested remedies</h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Three options for the team that owns the upstream, best first. Setu cannot apply any of them.
+            </p>
+          </div>
+          {suggestion && (
+            <div className="flex items-center gap-2">
+              <Pill variant={suggestion.source === 'llm' ? 'ai' : 'neutral'}>
+                {suggestion.source === 'llm' ? 'LLM' : 'Rules'}
+              </Pill>
+              <button className="btn-secondary text-xs" onClick={() => suggest(true)} disabled={busy}>
+                {busy ? 'Regenerating…' : 'Regenerate'}
+              </button>
+            </div>
           )}
         </div>
-      </div>
+
+        {suggestion && suggestion.source === 'rules' && (
+          <p className="text-xs text-slate-600 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2 mt-3" role="status">
+            {fallbackNote(suggestion.fallbackReason)}
+          </p>
+        )}
+        {suggestion?.legacy && (
+          <p className="text-xs text-slate-600 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 mt-3" role="status">
+            This incident still carries a single suggestion from an earlier run. Regenerate to get three remedies.
+          </p>
+        )}
+
+        {!suggestion ? (
+          <button className="btn-primary mt-4" onClick={() => suggest(false)} disabled={busy}>
+            {busy ? 'Generating…' : 'Generate 3 remedies'}
+          </button>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+              {suggestion.remedies.map((r) => <RemedyCard key={r.rank} remedy={r} />)}
+            </div>
+            <p className="text-xs text-slate-400 mt-4 border-t border-slate-100 pt-3">
+              Suggested only — Setu cannot read or modify the upstream codebase.
+              {suggestion.model ? ` Generated by ${suggestion.model}.` : ''}
+              {suggestion.generatedAt ? ` ${formatTime(suggestion.generatedAt)}` : ''}
+            </p>
+          </>
+        )}
+      </section>
     </AppLayout>
   )
 }

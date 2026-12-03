@@ -54,7 +54,7 @@ export default function Login() {
           <ul className="mt-8 space-y-3 text-sm text-white/90">
             {[
               'Live probes, anomaly detection & dependency health',
-              'LLM diagnosis with RAG over past incidents',
+              'LLM diagnosis with 3 suggested remedies per incident',
               'Suggested fixes for every incident, stored with the history',
             ].map((t) => (
               <li key={t} className="flex items-center gap-3">

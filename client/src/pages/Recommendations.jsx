@@ -1,4 +1,4 @@
-// Maintenance Recommendations — context.md §5.9 (LLM + RAG cards, Dismiss).
+// Maintenance Recommendations — context.md §5.9 (telemetry-derived cards, Dismiss).
 // Cards describe upkeep the owning team could do. There is no "apply": Setu has
 // no access to the upstream codebase, so the only actions are acknowledge/dismiss.
 
@@ -8,7 +8,9 @@ import { AppLayout, Skeleton, EmptyState, ErrorState, Pill } from '../components
 import { get, post } from '../lib/api'
 import { formatDate } from '../lib/time'
 
-const SOURCE_LABEL = { telemetry: 'Telemetry', rag: 'RAG knowledge', dependency: 'Dependencies', llm: 'LLM review' }
+// 'rag' is a label for rows written before the knowledge base was removed;
+// those cards were always derived from an open drift incident.
+const SOURCE_LABEL = { telemetry: 'Telemetry', incident: 'Incident', dependency: 'Dependencies', llm: 'LLM review', rag: 'Incident' }
 
 const fmtInterval = (sec) =>
   sec >= 60 ? (sec % 60 === 0 ? `${sec / 60} min` : `${Math.floor(sec / 60)} min ${sec % 60}s`) : `${sec}s`
@@ -28,17 +30,11 @@ export default function Recommendations() {
   const navigate = useNavigate()
   const [rows, setRows] = useState(null)
   const [error, setError] = useState(null)
-  const [llm, setLlm] = useState(null)
 
   const load = useCallback(async () => {
     setError(null)
     try {
-      const [recs, status] = await Promise.all([
-        get('/recommendations'),
-        get('/llm/status').catch(() => null),
-      ])
-      setRows(recs)
-      setLlm(status)
+      setRows(await get('/recommendations'))
     } catch (e) {
       setError(e)
     }
@@ -83,11 +79,8 @@ export default function Recommendations() {
     <AppLayout dataPage="recommendations">
       <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold text-ink">Maintenance Recommendations</h1>
-            {llm?.configured && <Pill variant="ai">LLM + RAG</Pill>}
-          </div>
-          <p className="text-slate-500 text-sm mt-1">Generated from telemetry, incidents and RAG knowledge base</p>
+          <h1 className="text-2xl font-bold text-ink">Maintenance Recommendations</h1>
+          <p className="text-slate-500 text-sm mt-1">Generated from your own telemetry, incidents and dependency checks</p>
         </div>
       </div>
 
@@ -106,8 +99,8 @@ export default function Recommendations() {
             <article key={rec.id} className="card flex flex-col">
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex gap-2 flex-wrap">
-                  {/* The source, not a blanket "LLM + RAG": cards are derived from
-                      the account's own telemetry, incidents and dependency checks. */}
+                  {/* The source, not a blanket "AI": cards are derived from the
+                      account's own telemetry, incidents and dependency checks. */}
                   <Pill variant="neutral">{SOURCE_LABEL[rec.source] || rec.source}</Pill>
                 </div>
                 <span className="text-xs text-slate-400 whitespace-nowrap">

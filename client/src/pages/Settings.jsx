@@ -7,13 +7,13 @@ import { get, put } from '../lib/api'
 
 const TABS = [
   { key: 'general', label: 'General' },
-  { key: 'llm', label: 'LLM & RAG' },
+  { key: 'llm', label: 'LLM' },
   { key: 'telemetry', label: 'Telemetry Rules' },
   { key: 'safety', label: 'Safety' },
   { key: 'danger', label: 'Danger Zone' },
 ]
 
-const WRITABLE = ['latencyThresholdMs', 'consecutiveSlow', 'probeIntervalDefault', 'ragEnabled']
+const WRITABLE = ['latencyThresholdMs', 'consecutiveSlow', 'probeIntervalDefault']
 const INTERVALS = [
   { value: 30, label: '30s' },
   { value: 60, label: '60s' },
@@ -91,7 +91,6 @@ export default function Settings() {
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
-  const [ragSaving, setRagSaving] = useState(false)
   const [dangerNote, setDangerNote] = useState(false)
 
   const load = useCallback(async () => {
@@ -126,7 +125,7 @@ export default function Settings() {
   }
 
   const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }))
-  const dirtyKeys = WRITABLE.filter((k) => draft[k] !== saved[k] && k !== 'ragEnabled')
+  const dirtyKeys = WRITABLE.filter((k) => draft[k] !== saved[k])
 
   const save = async () => {
     setSaving(true)
@@ -142,26 +141,9 @@ export default function Settings() {
     }
   }
 
-  // The RAG toggle saves immediately (context.md §5.11 → PUT /api/settings { ragEnabled }).
-  const toggleRag = async (value) => {
-    setRagSaving(true)
-    setSaveError(null)
-    set('ragEnabled', value)
-    try {
-      const res = await put('/api/settings', { ragEnabled: value })
-      setSaved((s) => ({ ...s, ragEnabled: res.settings.ragEnabled }))
-    } catch (e) {
-      set('ragEnabled', saved.ragEnabled)
-      setSaveError(e.message)
-    } finally {
-      setRagSaving(false)
-    }
-  }
-
   const provider = user?.provider === 'github' ? 'GitHub' : 'Google'
   const initials = (user?.name || user?.email || '?').split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase()
-  const embeddings = llm?.embeddings ?? llm?.ragCount ?? null
-  const llmLabel = llm?.provider || llm?.model || 'Central OSS model'
+  const llmLabel = llm?.model || 'Groq model'
 
   return (
     <AppLayout dataPage="settings">
@@ -172,7 +154,7 @@ export default function Settings() {
             <div>
               <p className="text-xs font-semibold tracking-wide text-muted uppercase">Workspace preferences</p>
               <h1 className="text-2xl font-bold tracking-tight text-ink mt-1">Platform &amp; Monitoring Settings</h1>
-              <p className="text-sm text-muted mt-1">Configure telemetry threshold rules, review what Setu is allowed to do, and view the LLM &amp; RAG engine.</p>
+              <p className="text-sm text-muted mt-1">Configure telemetry threshold rules, review what Setu is allowed to do, and view the LLM engine.</p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button type="button" className="btn-secondary" onClick={() => navigate('/dashboard')}>Discard</button>
@@ -225,30 +207,39 @@ export default function Settings() {
 
         {tab === 'llm' && (
           <Card
-            title="Inference Engine & RAG Context"
-            subtitle="Central OSS model used for diagnosis narratives and maintenance recommendations."
-            badge={<Pill variant="ai">LLM + RAG</Pill>}
+            title="Inference Engine"
+            subtitle="Groq model used for the diagnosis narrative and the three suggested remedies on every incident."
+            badge={<Pill variant="ai">LLM</Pill>}
           >
-            {/* The endpoint and key stay hidden; the label is all a user needs. */}
+            {/* The key and the endpoint stay on the server; the label is all a user needs. */}
             <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4 mb-3">
               <div>
                 <p className="text-sm font-semibold text-ink">Diagnosis model</p>
                 <p className="text-xs text-muted mt-1">
-                  {llmLive ? `${llmLabel} · endpoint set by the administrator` : 'Status unavailable'}
+                  {llmLive ? `${llmLabel} · key set by the administrator` : 'Status unavailable'}
                 </p>
               </div>
               <Pill variant={llmLive && llm?.configured ? 'ok' : 'neutral'}>
                 {llmLive ? (llm?.configured ? '● Configured' : '○ Not configured') : '○ Unknown'}
               </Pill>
             </div>
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4">
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4 mb-3">
               <div>
-                <p className="text-sm font-semibold text-ink">Use past incidents &amp; fixes as RAG context</p>
+                <p className="text-sm font-semibold text-ink">Remedies per incident</p>
                 <p className="text-xs text-muted mt-1">
-                  RAG index: {embeddings === null ? 'count unavailable' : `${Number(embeddings).toLocaleString()} embeddings`} (pgvector)
+                  Three cards, best first. Every reply is schema-checked, and advice that weakens security or claims a fix was applied is rejected.
                 </p>
               </div>
-              <Toggle checked={!!draft.ragEnabled} onChange={toggleRag} disabled={ragSaving} label="Use RAG context" />
+              <Pill variant="neutral">3</Pill>
+            </div>
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4">
+              <div>
+                <p className="text-sm font-semibold text-ink">Without a key</p>
+                <p className="text-xs text-muted mt-1">
+                  Diagnosis and remedies fall back to the built-in rules, labelled “Rules” wherever they appear.
+                </p>
+              </div>
+              <Pill variant="neutral">Rules</Pill>
             </div>
             {!llmLive && (
               <p className="text-xs text-muted mt-3" role="status">
@@ -329,15 +320,15 @@ export default function Settings() {
         )}
 
         {tab === 'danger' && (
-          <Card title="Danger Zone" subtitle="Irreversible actions for your incident history and RAG index." danger badge={<Pill variant="bad">CAUTION</Pill>}>
+          <Card title="Danger Zone" subtitle="Irreversible actions for your incident history." danger badge={<Pill variant="bad">CAUTION</Pill>}>
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5 border border-bad/20 rounded-xl p-5 bg-bad/5">
               <div>
-                <h3 className="text-sm font-bold text-ink mb-1">Clear incident history &amp; RAG index</h3>
-                <p className="text-sm text-muted">Deletes all incidents, events and stored embeddings.</p>
+                <h3 className="text-sm font-bold text-ink mb-1">Clear incident history</h3>
+                <p className="text-sm text-muted">Deletes all incidents and their events.</p>
                 {dangerNote && <p className="text-sm text-bad mt-2" role="status">Disabled during the demo period.</p>}
               </div>
               <button type="button" className="bg-surface text-bad border border-bad rounded-lg px-4 py-2 font-medium hover:bg-bad/5 whitespace-nowrap" onClick={() => setDangerNote(true)}>
-                Clear history &amp; RAG index
+                Clear history
               </button>
             </div>
           </Card>

@@ -56,6 +56,12 @@ async function coverage(days, userId) {
   }
 }
 
+// First remedy of a stored set, or the single suggestion itself on older rows.
+function topRemedy(suggestion) {
+  if (Array.isArray(suggestion.remedies)) return suggestion.remedies[0] || null
+  return suggestion
+}
+
 async function history(days, userId) {
   const { rows } = await query(
     `SELECT i.id, i.opened_at, i.closed_at, i.type, i.severity, i.status, i.title,
@@ -80,9 +86,15 @@ async function history(days, userId) {
       status: r.status,
       title: r.title,
       diagnosis,
-      // What was suggested, and whether a human has closed it.
+      // What was suggested (the top remedy of the set), and whether a human
+      // has closed it. Older rows hold a single suggestion, newer ones a list.
       suggestedFix: r.suggestion
-        ? { kind: r.suggestion.kind, title: r.suggestion.title, source: r.suggestion.source || 'rules' }
+        ? {
+            kind: topRemedy(r.suggestion)?.kind || null,
+            title: topRemedy(r.suggestion)?.title || null,
+            source: r.suggestion.source || 'rules',
+            count: Array.isArray(r.suggestion.remedies) ? r.suggestion.remedies.length : 1,
+          }
         : null,
       durationMinutes: r.closed_at
         ? Math.round(((new Date(r.closed_at) - new Date(r.opened_at)) / 60000) * 10) / 10

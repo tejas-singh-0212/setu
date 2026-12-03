@@ -1,11 +1,9 @@
 -- =====================================================================
 -- Setu — canonical database schema + seed (single source of truth)
--- PostgreSQL + pgvector (Supabase). Idempotent: safe to re-run.
--- Setup: run this file in the Supabase SQL Editor, then
---        `npm run seed` from server/ to load pgvector embeddings.
+-- PostgreSQL (Supabase). Idempotent: safe to re-run.
+-- Setup: run this file in the Supabase SQL Editor. It is the whole schema
+--        and the demo seed; there is no separate seed step.
 -- =====================================================================
-
-CREATE EXTENSION IF NOT EXISTS vector;
 
 -- ---------- Types (idempotent: CREATE TYPE has no IF NOT EXISTS) ----------
 DO $$ BEGIN
@@ -223,24 +221,6 @@ UPDATE AuditLog a SET user_id = m.user_id
   WHERE a.entity_type = 'schema_version' AND a.entity_id = sv.id AND a.user_id IS NULL;
 UPDATE AuditLog SET user_id = '00000000-0000-0000-0000-000000000001' WHERE user_id IS NULL;
 
--- pgvector embeddings (384-dim; server seeds them via npm run seed)
-CREATE TABLE IF NOT EXISTS Embedding (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  kind VARCHAR(50) NOT NULL,
-  ref_id UUID,
-  content TEXT,
-  vector vector(384)
-);
-CREATE INDEX IF NOT EXISTS idx_embedding_vector ON Embedding
-  USING hnsw (vector vector_cosine_ops);
--- Upgrade older DBs: verified-fix embeddings were global; scope them to the
--- incident owner. Knowledge rows keep user_id NULL (shared reference text).
-ALTER TABLE Embedding ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES "User"(id) ON DELETE CASCADE;
-CREATE INDEX IF NOT EXISTS idx_embedding_user ON Embedding (user_id);
-UPDATE Embedding e SET user_id = m.user_id
-  FROM Incident i JOIN Monitor m ON m.id = i.monitor_id
-  WHERE e.kind <> 'knowledge' AND e.ref_id = i.id AND e.user_id IS NULL;
-
 CREATE TABLE IF NOT EXISTS Setting (
   key VARCHAR(100) NOT NULL,
   value JSONB NOT NULL,
@@ -266,8 +246,7 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO Setting (key, value, user_id) VALUES
   ('latencyThresholdMs', '1000'::jsonb, '00000000-0000-0000-0000-000000000001'),
   ('consecutiveSlow', '3'::jsonb, '00000000-0000-0000-0000-000000000001'),
-  ('probeIntervalDefault', '60'::jsonb, '00000000-0000-0000-0000-000000000001'),
-  ('ragEnabled', 'true'::jsonb, '00000000-0000-0000-0000-000000000001')
+  ('probeIntervalDefault', '60'::jsonb, '00000000-0000-0000-0000-000000000001')
 ON CONFLICT (key, user_id) DO NOTHING;
 -- Recovery-era keys: there is no recovery to cap, approve or dry-run.
 DELETE FROM Setting WHERE key IN ('maxRecoveryPerHour', 'requireApproval', 'dryRunDefault');
@@ -332,13 +311,13 @@ INSERT INTO Incident (id, monitor_id, type, severity, title, probable_cause, sta
    'Schema drift detected on REST Countries API',
    'Upstream renamed capital field and removed flag',
    'open',
-   '{"summary":"Upstream renamed `capital` → `capital_city` and removed `flag`; `population` type changed number→string. Correlated with: provider changelog not published; 420 req/min affected. Confidence 94% (RAG: 8 similar past incidents).","confidence":0.94,"ragUsed":8,"llm":true,"rules":{"type":"drift","rule":"Upstream API schema change — the response contract no longer matches the expected schema."}}'::jsonb,
+   '{"summary":"Upstream renamed `capital` → `capital_city`, removed `flag` and changed `population` from number to string, so the response no longer matches the expected contract. The owning team should confirm the change is intended, then remap the fields or publish a new contract version.","confidence":0.92,"llm":true,"rules":{"type":"drift","rule":"Upstream API schema change — the response contract no longer matches the expected schema."}}'::jsonb,
    NOW() - INTERVAL '2 minutes', NULL),
   ('00000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-000000000003', 'latency', 'medium',
    'High latency on JSONPlaceholder',
    '3 consecutive calls >1000ms',
    'diagnosing',
-   '{"summary":"Third-party slowness — JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold. Retry with backoff was the suggested fix in 3 of 5 similar past incidents (RAG ×5).","confidence":0.9,"ragUsed":5,"llm":true,"rules":{"type":"latency","rule":"Third-party slowness or payload growth — repeated calls exceeded the latency threshold."}}'::jsonb,
+   '{"summary":"JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold, which points to third-party slowness rather than a client fault. The owning team should retry the slow calls with backoff and check whether the payload grew.","confidence":0.85,"llm":true,"rules":{"type":"latency","rule":"Third-party slowness or payload growth — repeated calls exceeded the latency threshold."}}'::jsonb,
    NOW() - INTERVAL '1 hour', NULL),
   ('00000000-0000-0000-0000-000000000008', '00000000-0000-0000-0000-000000000002', 'dependency', 'low',
    'SSL certificate expiring on REST Countries API',
@@ -350,7 +329,7 @@ INSERT INTO Incident (id, monitor_id, type, severity, title, probable_cause, sta
    '5xx error burst on Open-Meteo',
    '5xx burst (7 requests/5min)',
    'resolved',
-   '{"summary":"Upstream 5xx burst (7 requests/5min) on open-meteo.com; the burst cleared on its own and the incident was closed after review.","confidence":0.88,"ragUsed":3,"llm":false,"rules":{"type":"error","rule":"Upstream 5xx burst — the target returned server errors in a short window."}}'::jsonb,
+   '{"summary":"Upstream 5xx burst (7 requests/5min) on open-meteo.com; the burst cleared on its own and the incident was closed after review.","confidence":0.88,"llm":false,"rules":{"type":"error","rule":"Upstream 5xx burst — the target returned server errors in a short window."}}'::jsonb,
    NOW() - INTERVAL '30 hours', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes')
 ON CONFLICT (id) DO NOTHING;
 
@@ -358,7 +337,7 @@ ON CONFLICT (id) DO NOTHING;
 -- Rewrite it in place (only while the old sentence is still there).
 UPDATE Incident
 SET diagnosis = jsonb_set(diagnosis, '{summary}', to_jsonb(
-  'Third-party slowness — JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold. Retry with backoff was the suggested fix in 3 of 5 similar past incidents (RAG ×5).'::text))
+  'JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold, which points to third-party slowness rather than a client fault. The owning team should retry the slow calls with backoff and check whether the payload grew.'::text))
 WHERE id = '00000000-0000-0000-0000-000000000007'
   AND diagnosis->>'summary' LIKE '%Retry with backoff recovered%';
 -- Same for the resolved error incident: nothing was executed, the burst cleared
@@ -372,12 +351,12 @@ WHERE id = '00000000-0000-0000-0000-000000000009'
 -- Incident events
 INSERT INTO IncidentEvent (id, incident_id, at, kind, actor, payload) VALUES
   ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'detected', 'system', '{"source":"schema-diff","changeId":"00000000-0000-0000-0000-000000000033","changes":[{"changeType":"renamed","field":"capital","to":"capital_city","fromType":"string","toType":"string"},{"changeType":"removed","field":"flag","fromType":"string"},{"changeType":"type_changed","field":"population","fromType":"number","toType":"string"}]}'::jsonb),
-  ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'diagnosis', 'llm', '{"confidence":0.94,"ragUsed":8,"llm":true}'::jsonb),
+  ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'diagnosis', 'llm', '{"confidence":0.92,"llm":true}'::jsonb),
   ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '1 hour', 'detected', 'system', '{"source":"probe"}'::jsonb),
-  ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '58 minutes', 'diagnosis', 'llm', '{"confidence":0.9,"ragUsed":5,"llm":true}'::jsonb),
+  ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '58 minutes', 'diagnosis', 'llm', '{"confidence":0.85,"llm":true}'::jsonb),
   ('00000000-0000-0000-0000-000000000014', '00000000-0000-0000-0000-000000000008', NOW() - INTERVAL '26 hours', 'detected', 'system', '{"source":"dependency-checks","sslDaysLeft":12}'::jsonb),
   ('00000000-0000-0000-0000-000000000015', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours', 'detected', 'system', '{"source":"probe"}'::jsonb),
-  ('00000000-0000-0000-0000-000000000016', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4 minutes', 'suggested', 'system', '{"kind":"retry","source":"rules"}'::jsonb),
+  ('00000000-0000-0000-0000-000000000016', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4 minutes', 'suggested', 'system', '{"source":"rules","count":3}'::jsonb),
   ('00000000-0000-0000-0000-000000000017', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes', 'resolved', 'system', '{"by":"user"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
 
@@ -427,9 +406,11 @@ INSERT INTO ChangeEvent (id, monitor_id, old_schema_id, new_schema_id, change_ty
    '00000000-0000-0000-0000-000000000031', '00000000-0000-0000-0000-000000000032', 'renamed', NOW() - INTERVAL '2 minutes', 'open')
 ON CONFLICT (id) DO NOTHING;
 
--- Seeded suggestion on the drift incident (what the suggestion service stores).
+-- Seeded remedies on the drift incident (what the remedy service stores):
+-- three ranked cards, advisory only. Existing databases keep whatever they
+-- have — regenerate from the incident page to replace an older single fix.
 UPDATE Incident
-SET suggestion = '{"kind":"field_mapping","title":"Remap capital to capital_city and re-publish the contract","summary":"The upstream renamed `capital` to `capital_city`, removed `flag`, and changed `population` from number to string. Map the renamed field, drop the removed one, and parse the population as a string; publish a new contract version so clients migrate.","detail":{"steps":["Map capital -> capital_city in the client contract.","Drop flag, or source it from another endpoint.","Parse population as string (it is no longer numeric).","Publish the new contract version so downstream consumers can migrate."],"mappings":[{"source_path":"$.capital_city","target_path":"$.capital","operation":"rename"}]},"confidence":0.9,"source":"rules","model":null,"generatedAt":"2026-01-01T00:00:00.000Z","appliesChanges":false}'::jsonb
+SET suggestion = '{"remedies":[{"rank":1,"kind":"field_mapping","title":"Map capital_city onto capital","why":"The response now returns capital_city where capital used to be.","steps":["Read capital_city from the response and write it to capital in the client contract.","Keep the old key working until every consumer has moved."],"tradeoff":"Consumers that still read the old field break until they are updated.","confidence":null,"mappings":[{"source_path":"$.capital_city","target_path":"$.capital","operation":"rename"}]},{"rank":2,"kind":"schema_update","title":"Publish a new contract version","why":"The observed response no longer matches the version clients were built against.","steps":["Record the observed contract as the new expected version.","Update parsing for population — the type changed.","Tell downstream consumers which fields changed before they upgrade."],"tradeoff":"Consumers that pin the old version keep failing until they migrate.","confidence":null,"mappings":[]},{"rank":3,"kind":"manual","title":"Confirm the change is intended","why":"A breaking change with no changelog is the main risk here.","steps":["Check the provider changelog or status page for the change.","If it was not intended, ask the owning team to restore the previous contract."],"tradeoff":"Waiting for the owner can leave the integration broken meanwhile.","confidence":null,"mappings":[]}],"source":"rules","model":null,"fallbackReason":"not_configured","generatedAt":"2026-01-01T00:00:00.000Z","appliesChanges":false}'::jsonb
 WHERE id = '00000000-0000-0000-0000-000000000006'
   AND suggestion IS NULL;
 

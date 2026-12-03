@@ -43,7 +43,7 @@ async function buildFor(userId) {
       title: `Remap drifted fields for ${d.name}`,
       why: d.probable_cause || d.title,
       action: { kind: 'transform', fix: 'remap drifted fields' },
-      source: 'rag',
+      source: 'incident',
     })
   }
 
@@ -188,7 +188,7 @@ async function create({ monitorId = null, title, why, action = {}, source = 'tel
     e.status = 400
     throw e
   }
-  if (!['telemetry', 'dependency', 'rag', 'llm'].includes(source)) {
+  if (!['telemetry', 'dependency', 'incident', 'llm'].includes(source)) {
     const e = new Error('Invalid source')
     e.status = 400
     throw e

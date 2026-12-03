@@ -1,11 +1,12 @@
-// Diagnosis service (Part 2) — rules first, RAG context, LLM narrative.
-// diagnose(incident) stores Incident.diagnosis {summary, confidence, ragUsed, rules}
+// Diagnosis service — rules first, then a short LLM narrative.
+// diagnose(incident) stores Incident.diagnosis {summary, confidence, llm, rules}
 // and an IncidentEvent(diagnosis). LLM failure → rules-only, never a 5xx.
 
 const { query } = require('../lib/db')
 const llm = require('./llm')
-const rag = require('./rag')
 const { buildDiagnosisPrompt } = require('./diagnosisPrompt')
+const { clean } = require('../lib/promptSafety')
+const { findViolation } = require('../lib/outputGuards')
 
 const RULES = {
   drift: {
@@ -26,6 +27,8 @@ const RULES = {
   },
 }
 
+const MAX_SUMMARY = 600
+
 async function diagnose(incident) {
   // Already diagnosed?
   if (incident.diagnosis && incident.diagnosis.summary) return incident.diagnosis
@@ -42,59 +45,43 @@ async function diagnose(incident) {
     await query(`UPDATE incident SET status = 'diagnosing' WHERE id = $1 AND status = 'open'`, [incident.id])
   }
 
-  // RAG: similar past incidents + knowledge
-  let ragHits = []
-  let ragUsed = 0
-  try {
-    const owner = await query(`SELECT user_id FROM monitor WHERE id = $1`, [incident.monitor_id])
-    const ownerId = owner.rows[0]?.user_id || null
-    const enabled = await query(
-      `SELECT value FROM setting WHERE key = 'ragEnabled' AND user_id = $1`,
-      [ownerId]
-    )
-    const on = enabled.rows.length ? enabled.rows[0].value !== false : true
-    if (on && ownerId) {
-      ragHits = await rag.retrieve(`${incident.title} ${incident.probable_cause || ''}`.trim(), 4, ownerId)
-      ragUsed = ragHits.length
-    }
-  } catch (e) {
-    console.error('RAG retrieval failed during diagnosis (continuing rules-only):', e.message)
-    ragUsed = 0
-  }
-
   let summary = rule.summary
-  let confidence = rule.confidence
+  const confidence = rule.confidence
   let llmUsed = false
 
   // LLM narrative (augment only — rules always produce a usable diagnosis)
   if (llm.isConfigured()) {
     try {
-      const { system, user } = buildDiagnosisPrompt(incident, rule, ragHits)
-      const text = await llm.chat(system, user)
-      if (text) {
-        summary = text.trim()
-        confidence = Math.min(0.97, rule.confidence + (ragUsed ? 0.03 : 0))
+      const { system, user } = buildDiagnosisPrompt(incident, rule)
+      // 1,000 is a ceiling, not a target: the reply is two sentences, but a
+      // reasoning model spends part of the budget thinking before it writes.
+      const text = await llm.chat(system, user, { maxTokens: 1000 })
+      const narrative = clean(text, MAX_SUMMARY)
+      // Two sentences of plain text, and nothing that claims Setu acted.
+      const violation = narrative ? findViolation(narrative) : null
+      if (narrative && !violation) {
+        summary = narrative
         llmUsed = true
+      } else if (violation) {
+        console.error(`Diagnosis narrative rejected (${violation.label}); using rules.`)
       }
-    } catch {
-      // LlmUnavailable → rules-only, no error
+    } catch (e) {
+      console.error('Diagnosis LLM call failed (continuing rules-only):', e.message)
     }
   }
 
   const diagnosis = {
     summary,
     confidence: Math.round(confidence * 100) / 100,
-    ragUsed,
     llm: llmUsed,
     rules,
-    similarIncidents: ragHits.slice(0, 3).map((h) => ({ content: h.content, score: Number(h.score) || 0 })),
   }
 
   await query(`UPDATE incident SET diagnosis = $2::jsonb WHERE id = $1`, [incident.id, JSON.stringify(diagnosis)])
   await query(
     `INSERT INTO incidentevent (incident_id, kind, actor, payload)
      VALUES ($1, 'diagnosis', $2, $3::jsonb)`,
-    [incident.id, llmUsed ? 'llm' : 'rules', JSON.stringify({ confidence: diagnosis.confidence, ragUsed, llm: llmUsed })]
+    [incident.id, llmUsed ? 'llm' : 'rules', JSON.stringify({ confidence: diagnosis.confidence, llm: llmUsed })]
   )
 
   return diagnosis
