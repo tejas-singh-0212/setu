@@ -31,6 +31,15 @@ app.set('trust proxy', 1)
 
 app.use(express.json())
 
+// API responses are never cacheable. The deployed frontend proxies /api to
+// this server, and an edge that is free to store a response would replay an
+// OAuth redirect — with its one-time `state` and its Set-Cookie — to the next
+// visitor, and serve stale data to everyone else.
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  next()
+})
+
 // CORS — dev (Vite on 5173) and single-origin (4000) both allowed with cookies
 const origins = new Set(
   [process.env.CLIENT_URL, 'http://localhost:5173', 'http://localhost:4000']
