@@ -1,5 +1,5 @@
-// App.jsx — React Router with all 12 lazy routes (C3), RequireAuth on everything
-// except /login and /states. /onboarding creates a monitor, so it is guarded
+// App.jsx — React Router with all lazy routes (C3), RequireAuth on everything
+// except the public website (/), /login and /states. /onboarding creates a monitor, so it is guarded
 // too — an anonymous visitor is sent to /login.
 
 import React from 'react'
@@ -8,6 +8,7 @@ import { RequireAuth } from './components/RequireAuth'
 
 const lazy = (p) => React.lazy(p)
 
+const LazyLanding = lazy(() => import('./pages/Landing'))
 const LazyLogin = lazy(() => import('./pages/Login'))
 const LazyOnboarding = lazy(() => import('./pages/Onboarding'))
 const LazyDashboard = lazy(() => import('./pages/Dashboard'))
@@ -27,7 +28,7 @@ const router = createBrowserRouter([
   { path: '/login', element: <LazyLogin /> },
   { path: '/onboarding', element: guarded(<LazyOnboarding />) },
   { path: '/states', element: <LazyUIStates /> },
-  { path: '/', element: guarded(<LazyDashboard />) },
+  { path: '/', element: <LazyLanding /> },
   { path: '/dashboard', element: guarded(<LazyDashboard />) },
   { path: '/monitors', element: guarded(<LazyMonitors />) },
   { path: '/incidents', element: guarded(<LazyIncidents />) },

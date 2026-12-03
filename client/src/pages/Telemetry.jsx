@@ -101,7 +101,7 @@ function TelemetryCurve({ curve, threshold, range }) {
           c.breached ? (
             <g key={`b${i}`}>
               <circle cx={x(i)} cy={y(c.p99)} r="8" className="fill-bad/20" />
-              <circle cx={x(i)} cy={y(c.p99)} r="4.5" className="fill-bad stroke-white" strokeWidth="2" />
+              <circle cx={x(i)} cy={y(c.p99)} r="4.5" className="fill-bad stroke-surface" strokeWidth="2" />
             </g>
           ) : null
         )}
@@ -286,7 +286,7 @@ export default function Telemetry() {
                   type="button"
                   aria-pressed={r === range}
                   onClick={() => setRange(r)}
-                  className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-white' : 'font-medium text-muted hover:text-ink'}`}
+                  className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-black' : 'font-medium text-muted hover:text-ink'}`}
                 >
                   {r}
                 </button>

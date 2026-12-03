@@ -59,7 +59,7 @@ export default function UIStates() {
           <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
             <p className="text-sm text-slate-500 mb-3">Running probes…</p>
             <Skeleton lines={2} />
-            <table className="table-base mt-3 bg-white">
+            <table className="table-base mt-3 bg-surface">
               <thead>
                 <tr><th>MONITOR</th><th>STATE</th></tr>
               </thead>
@@ -85,7 +85,7 @@ export default function UIStates() {
             <Pill variant="bad">ERROR</Pill>
             <span className="text-xs text-slate-400">api unreachable</span>
           </div>
-          <div className="rounded-xl border border-dashed border-red-200 bg-red-50/40">
+          <div className="rounded-xl border border-dashed border-bad/40 bg-bad/5">
             {live === 'checking' ? (
               <div className="py-8 text-center text-sm text-slate-500">Retrying…</div>
             ) : (

@@ -131,7 +131,7 @@ function ReportsPanel() {
                 type="button"
                 aria-pressed={r === range}
                 onClick={() => setRange(r)}
-                className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-white' : 'font-medium text-muted hover:text-ink'}`}
+                className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-black' : 'font-medium text-muted hover:text-ink'}`}
               >
                 {r}
               </button>

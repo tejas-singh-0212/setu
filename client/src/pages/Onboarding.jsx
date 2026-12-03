@@ -1,9 +1,11 @@
 // Onboarding — context.md §5.2 (Add Monitor, no shell)
 
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Globe, Plug } from 'lucide-react'
 import { post } from '../lib/api'
+import { Sunburst } from '../components/Brand'
+import '../styles/landing.css'
 
 const INTERVALS = [
   { value: '30', label: '30 seconds' },
@@ -47,15 +49,16 @@ export default function Onboarding() {
   return (
     <div className="min-h-screen grid lg:grid-cols-2 bg-cream" data-page="onboarding">
       {/* Left brand panel */}
-      <div className="hidden lg:flex flex-col justify-between p-12 bg-brand text-white">
-        <img src="/logo.svg" alt="Setu" className="w-28 h-28 rounded-2xl shadow-lg shadow-ink/20" />
-        <div>
-          <h2 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight max-w-sm">Watch it before your users do.</h2>
-          <p className="mt-3 text-white/80 max-w-sm">
+      <div className="setu-site sx-checker hidden lg:flex relative items-center justify-center">
+        <Sunburst style={{ width: 'min(460px, 70%)' }} />
+        <div className="absolute left-8 right-8 bottom-8 rounded-2xl bg-black/90 border border-slate-200 p-6">
+          <Link to="/dashboard" className="text-2xl font-semibold tracking-tight text-ink">SETU<span className="text-brand">.</span></Link>
+          <h2 className="mt-3 text-3xl xl:text-4xl font-medium tracking-tight leading-tight text-ink max-w-sm">Watch it before your users do.</h2>
+          <p className="mt-3 text-muted max-w-sm">
             One monitor starts continuous probes: uptime, latency, schema, DNS and certificates.
           </p>
+          <p className="caption mt-4">You can add more monitors any time.</p>
         </div>
-        <p className="text-xs text-white/60">You can add more monitors any time.</p>
       </div>
 
       {/* Right — form card */}
@@ -77,7 +80,7 @@ export default function Onboarding() {
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <span className={`w-9 h-9 rounded-lg flex items-center justify-center ${form.type === 'website' ? 'bg-brand text-white' : 'bg-slate-100 text-slate-500'}`} aria-hidden="true"><Globe size={18} /></span>
+              <span className={`w-9 h-9 rounded-lg flex items-center justify-center ${form.type === 'website' ? 'bg-brand text-black' : 'bg-slate-100 text-slate-500'}`} aria-hidden="true"><Globe size={18} /></span>
               <p className="font-semibold text-ink text-sm mt-2">Website</p>
               <p className="text-xs text-slate-500 mt-1">Uptime, SSL, DNS, performance</p>
             </button>
@@ -92,7 +95,7 @@ export default function Onboarding() {
                   : 'border-slate-200 hover:border-slate-300'
               }`}
             >
-              <span className={`w-9 h-9 rounded-lg flex items-center justify-center ${form.type === 'api' ? 'bg-brand text-white' : 'bg-slate-100 text-slate-500'}`} aria-hidden="true"><Plug size={18} /></span>
+              <span className={`w-9 h-9 rounded-lg flex items-center justify-center ${form.type === 'api' ? 'bg-brand text-black' : 'bg-slate-100 text-slate-500'}`} aria-hidden="true"><Plug size={18} /></span>
               <p className="font-semibold text-ink text-sm mt-2">REST API</p>
               <p className="text-xs text-slate-500 mt-1">Latency, schema, errors</p>
             </button>
