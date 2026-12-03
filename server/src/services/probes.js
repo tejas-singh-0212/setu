@@ -8,7 +8,11 @@
 
 const fs = require('fs')
 const path = require('path')
-const { query, execute, pool } = require('../lib/db')
+// The probe itself — the insert, the monitor stamp and the after-probe hooks —
+// runs on the background pool. getHistory() below answers a page request and
+// stays on the API pool.
+const { query, background } = require('../lib/db')
+const { execute } = background
 const anomaly = require('./anomaly')
 const dns = require('dns')
 const net = require('net')
@@ -196,7 +200,7 @@ async function runProbe(monitor) {
   // Run afterProbe hooks (C2 contract)
   // payload is the parsed response body: null for websites, failed probes and
   // non-JSON responses. Hooks must handle null explicitly.
-  const ctx = { monitor, probe, payload: responsePayload, pool }
+  const ctx = { monitor, probe, payload: responsePayload, pool: background.pool }
   for (const hook of afterProbeHooks) {
     try {
       await hook.run(ctx)

@@ -2,12 +2,18 @@
 // Runs DNS + SSL for one monitor, stores a dependencycheck row, and opens an SSL-expiry
 // dependency incident when the certificate expires within SSL_WARN_DAYS.
 
-const { query } = require('../../lib/db')
-const { withAdvisoryLock } = require('../../lib/advisoryLock')
+const db = require('../../lib/db')
+const { withAdvisoryLock, withBackgroundAdvisoryLock } = require('../../lib/advisoryLock')
 const { checkDns } = require('./dns')
 const { checkSsl } = require('./ssl')
 
 const SSL_WARN_DAYS = 14
+
+// "Check now" on the Dependencies page runs on the API pool; the hourly
+// scheduled hook runs on the background pool. Same code, different
+// connections, so a slow certificate check can never delay a page.
+const API = { query: db.query, withAdvisoryLock }
+const BACKGROUND = { query: db.background.query, withAdvisoryLock: withBackgroundAdvisoryLock }
 
 function parseUrl(monitor) {
   try {
@@ -21,8 +27,8 @@ function parseUrl(monitor) {
 }
 
 // Rate limiting is inferred from probes: any HTTP 429 in the last hour.
-async function isRateLimited(monitorId) {
-  const { rows } = await query(
+async function isRateLimited(conn, monitorId) {
+  const { rows } = await conn.query(
     `SELECT 1 FROM probe WHERE monitor_id = $1 AND status_code = 429 AND at >= NOW() - INTERVAL '1 hour' LIMIT 1`,
     [monitorId]
   )
@@ -30,9 +36,9 @@ async function isRateLimited(monitorId) {
 }
 
 // Opens a dependency incident (+ 'detected' event) unless one is already open for this monitor.
-async function ensureSslIncident(monitor, daysLeft) {
+async function ensureSslIncident(conn, monitor, daysLeft) {
   // Serialise concurrent checks of the same monitor so only one incident is opened.
-  return withAdvisoryLock(`ssl-incident:${monitor.id}`, async (client) => {
+  return conn.withAdvisoryLock(`ssl-incident:${monitor.id}`, async (client) => {
     const open = await client.query(
       `SELECT id FROM incident
        WHERE monitor_id = $1 AND type = 'dependency' AND status <> 'resolved'
@@ -57,16 +63,16 @@ async function ensureSslIncident(monitor, daysLeft) {
 }
 
 // Runs DNS + SSL for one monitor row (snake_case columns as returned by pg).
-async function checkMonitor(monitor) {
+async function checkMonitor(monitor, conn = API) {
   const { host, port, isHttps } = parseUrl(monitor)
 
   const [dnsResult, sslResult, rateLimited] = await Promise.all([
     host ? checkDns(host) : { dnsOk: false, upstreamHosts: { hosts: [] } },
     host && isHttps ? checkSsl(host, port) : { sslIssuer: null, sslExpiresAt: null, sslDaysLeft: null },
-    isRateLimited(monitor.id),
+    isRateLimited(conn, monitor.id),
   ])
 
-  const { rows } = await query(
+  const { rows } = await conn.query(
     `INSERT INTO dependencycheck (monitor_id, dns_ok, ssl_issuer, ssl_expires_at, ssl_days_left, upstream_hosts, rate_limited)
      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) RETURNING *`,
     [
@@ -82,19 +88,19 @@ async function checkMonitor(monitor) {
 
   let incident = null
   if (sslResult.sslDaysLeft !== null && sslResult.sslDaysLeft <= SSL_WARN_DAYS) {
-    incident = await ensureSslIncident(monitor, sslResult.sslDaysLeft)
+    incident = await ensureSslIncident(conn, monitor, sslResult.sslDaysLeft)
   }
 
   return { check: rows[0], incident }
 }
 
 // Runs checks for every active monitor; one failing monitor never stops the others.
-async function checkAllActive() {
-  const { rows: monitors } = await query(`SELECT * FROM monitor WHERE status = 'active'`)
+async function checkAllActive(conn = API) {
+  const { rows: monitors } = await conn.query(`SELECT * FROM monitor WHERE status = 'active'`)
   const results = []
   for (const monitor of monitors) {
     try {
-      results.push(await checkMonitor(monitor))
+      results.push(await checkMonitor(monitor, conn))
     } catch (e) {
       console.error(`Dependency check failed for monitor ${monitor.id}:`, e.message)
     }
@@ -102,4 +108,4 @@ async function checkAllActive() {
   return results
 }
 
-module.exports = { SSL_WARN_DAYS, checkMonitor, checkAllActive }
+module.exports = { SSL_WARN_DAYS, checkMonitor, checkAllActive, BACKGROUND }

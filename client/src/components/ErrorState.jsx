@@ -17,3 +17,29 @@ export const ErrorState = ({ onRetry, title = 'Lost connection to API', descript
     )}
   </div>
 )
+
+// What to show for an error thrown by lib/api.js. Every failure used to read
+// "Lost connection to API", so a slow query, a 500 and a real network drop all
+// looked the same — and the one thing to try was always "check your
+// connection". Each kind now says what actually happened.
+export const describeApiError = (error) => {
+  if (!error) return {}
+  if (error.kind === 'timeout') {
+    return {
+      title: 'The server took too long to answer',
+      description: `${error.message}. It usually clears in a moment — try again.`,
+    }
+  }
+  if (error.kind === 'network') {
+    return { title: 'Lost connection to API', description: 'Setu could not reach the server. Check your connection and try again.' }
+  }
+  if (error.status >= 500) {
+    return { title: 'The server hit an error', description: `${error.message}. Try again in a moment.` }
+  }
+  return { title: 'Request failed', description: error.message }
+}
+
+// Drop-in for <ErrorState onRetry={load} /> on a page whose load() failed.
+export const ApiErrorState = ({ error, onRetry }) => (
+  <ErrorState {...describeApiError(error)} onRetry={onRetry} />
+)

@@ -1,8 +1,11 @@
 // Anomaly detection service — latency & error burst detection (Part 1, fixed)
 // evaluate(probe, monitor) — probe is the inserted Probe row, monitor the Monitor row.
 
-const { query } = require('../lib/db')
-const { withAdvisoryLock } = require('../lib/advisoryLock')
+// Runs after every probe, so it uses the background pool and its lock.
+const { background } = require('../lib/db')
+const { withBackgroundAdvisoryLock } = require('../lib/advisoryLock')
+
+const { query } = background
 
 async function getNumberSetting(key, fallback, userId) {
   const result = await query('SELECT value FROM setting WHERE key = $1 AND user_id = $2', [key, userId])
@@ -16,7 +19,7 @@ async function createIncidentIfNotExists(monitorId, type, severity, title, proba
   // The SELECT and the INSERT must not interleave with another probe of the
   // same monitor (a scheduled tick and "Run Probe Now" can run at the same
   // time), or both would pass the check and open an incident.
-  return withAdvisoryLock(`anomaly-incident:${monitorId}:${type}`, async (client) => {
+  return withBackgroundAdvisoryLock(`anomaly-incident:${monitorId}:${type}`, async (client) => {
     const existing = await client.query(
       `SELECT id FROM incident WHERE monitor_id = $1 AND type = $2
          AND status <> 'resolved' LIMIT 1`,

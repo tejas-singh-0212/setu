@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { AppLayout, Skeleton, ErrorState, Pill } from '../components'
+import { AppLayout, Skeleton, ApiErrorState, EmptyState, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime } from '../lib/time'
 
@@ -182,6 +182,7 @@ export default function IncidentDiagnosis() {
   const { id } = useParams()
   const [detail, setDetail] = useState(null)
   const [error, setError] = useState(null)
+  const [noDrift, setNoDrift] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState(null)
   const [gaveUp, setGaveUp] = useState(false)
@@ -189,6 +190,7 @@ export default function IncidentDiagnosis() {
 
   const load = useCallback(async () => {
     setError(null)
+    setNoDrift(false)
     try {
       let incidentId = id
       if (!incidentId) {
@@ -200,8 +202,9 @@ export default function IncidentDiagnosis() {
           incidentId = list[0].id
         }
         if (!incidentId) {
-          setError(new Error('No drift incident found — the contract is healthy.'))
-          return
+          // Not a failure: this account has no schema drift to review.
+          setNoDrift(true)
+          return null
         }
       }
       const d = await get(`/incidents/${incidentId}`)
@@ -285,11 +288,26 @@ export default function IncidentDiagnosis() {
     }
   }
 
+  if (noDrift) {
+    return (
+      <AppLayout dataPage="diff">
+        <div className="card">
+          <EmptyState
+            title="No schema drift to review"
+            description="Every monitored API still matches its expected contract."
+            actionLabel="Back to Incidents"
+            onAction={() => navigate('/incidents')}
+          />
+        </div>
+      </AppLayout>
+    )
+  }
+
   if (error) {
     return (
       <AppLayout dataPage="diff">
         <div className="card text-center">
-          <ErrorState onRetry={load} />
+          <ApiErrorState error={error} onRetry={load} />
           <button className="btn-secondary mt-2" onClick={() => navigate('/incidents')}>Back to Incidents</button>
         </div>
       </AppLayout>

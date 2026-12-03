@@ -10,23 +10,38 @@
 // takes pg_advisory_xact_lock(hashtext(key)). Concurrent callers with the same
 // key queue up, and the lock is released by COMMIT/ROLLBACK, so fn must run
 // every query on the client it is given.
+//
+// The lock is held for the whole transaction, so keep fn short: a few
+// statements on one client, never a network call.
 
-const { pool } = require('./db')
+const { pool: apiPool, backgroundPool } = require('./db')
 
-async function withAdvisoryLock(key, fn) {
+async function withAdvisoryLock(key, fn, pool = apiPool) {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key])
     const result = await fn(client)
     await client.query('COMMIT')
+    client.release()
     return result
   } catch (e) {
-    await client.query('ROLLBACK')
+    // Roll back so the lock is released. If that fails too — the connection
+    // died, or the statement that timed out is still running on the server —
+    // the connection is destroyed instead of going back into the pool with an
+    // open transaction for the next request to inherit.
+    let broken = false
+    try {
+      await client.query('ROLLBACK')
+    } catch {
+      broken = true
+    }
+    client.release(broken ? e : undefined)
     throw e
-  } finally {
-    client.release()
   }
 }
 
-module.exports = { withAdvisoryLock }
+// Same lock on the background pool, for the detectors that run after a probe.
+const withBackgroundAdvisoryLock = (key, fn) => withAdvisoryLock(key, fn, backgroundPool)
+
+module.exports = { withAdvisoryLock, withBackgroundAdvisoryLock }

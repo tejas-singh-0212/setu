@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, StatCard, Skeleton, EmptyState, ErrorState, Pill } from '../components'
+import { AppLayout, StatCard, Skeleton, EmptyState, ApiErrorState, Pill } from '../components'
 import { get, patch, post } from '../lib/api'
 import { timeAgo } from '../lib/time'
 
@@ -104,7 +104,7 @@ export default function Dashboard() {
   }
 
   if (error) {
-    return <AppLayout dataPage="dashboard"><div className="card"><ErrorState onRetry={load} /></div></AppLayout>
+    return <AppLayout dataPage="dashboard"><div className="card"><ApiErrorState error={error} onRetry={load} /></div></AppLayout>
   }
 
   if (!monitors) {

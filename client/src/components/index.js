@@ -9,6 +9,6 @@ export { DataTable } from "./DataTable";
 export { Modal } from "./Modal";
 export { Overlay } from "./Overlay";
 export { Skeleton } from "./Skeleton";
-export { ErrorState } from "./ErrorState";
+export { ErrorState, ApiErrorState, describeApiError } from "./ErrorState";
 export { EmptyState } from "./EmptyState";
 export { NotificationBell } from "./NotificationBell";

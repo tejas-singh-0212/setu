@@ -4,7 +4,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { AppLayout, Skeleton, EmptyState, ErrorState, Pill } from '../components'
+import { AppLayout, Skeleton, EmptyState, ErrorState, ApiErrorState, describeApiError, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime, timeValue } from '../lib/time'
 
@@ -164,7 +164,7 @@ function ExpandedRow({ incidentId, onChanged }) {
       <div className="px-4 py-4">
         <ErrorState
           title="Could not load this incident"
-          description={error.message || 'The server did not answer. Try again.'}
+          description={describeApiError(error).description || 'The server did not answer. Try again.'}
           onRetry={load}
         />
       </div>
@@ -287,7 +287,7 @@ export default function Incidents() {
 
   const grouped = useMemo(() => rows || [], [rows])
 
-  if (error) return <AppLayout dataPage="incidents"><div className="card"><ErrorState onRetry={load} /></div></AppLayout>
+  if (error) return <AppLayout dataPage="incidents"><div className="card"><ApiErrorState error={error} onRetry={load} /></div></AppLayout>
   if (!rows) {
     return (
       <AppLayout dataPage="incidents">

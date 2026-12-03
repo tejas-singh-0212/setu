@@ -4,7 +4,7 @@
 // contract snapshots are reference material only.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AppLayout, Pill, Skeleton, ErrorState, StatCard } from '../components'
+import { AppLayout, Pill, Skeleton, ApiErrorState, StatCard } from '../components'
 import { get } from '../lib/api'
 import { formatTime } from '../lib/time'
 
@@ -149,7 +149,7 @@ function ReportsPanel() {
       </div>
 
       {error ? (
-        <div className="card"><ErrorState onRetry={load} /></div>
+        <div className="card"><ApiErrorState error={error} onRetry={load} /></div>
       ) : !data ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} type="card" />)}</div>
@@ -483,7 +483,7 @@ export default function History() {
         <ReportsPanel />
 
         {error ? (
-          <div className="card"><ErrorState onRetry={load} /></div>
+          <div className="card"><ApiErrorState error={error} onRetry={load} /></div>
         ) : !data ? (
           <div className="space-y-4"><Skeleton lines={2} width="40%" /><Skeleton type="card" /></div>
         ) : (

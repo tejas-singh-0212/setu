@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, Pill, Skeleton, ErrorState } from '../components'
+import { AppLayout, Pill, Skeleton, ApiErrorState } from '../components'
 import { get, put } from '../lib/api'
 
 const TABS = [
@@ -115,7 +115,7 @@ export default function Settings() {
 
   useEffect(() => { load() }, [load])
 
-  if (error) return <AppLayout dataPage="settings"><ErrorState onRetry={load} /></AppLayout>
+  if (error) return <AppLayout dataPage="settings"><ApiErrorState error={error} onRetry={load} /></AppLayout>
   if (!draft) {
     return (
       <AppLayout dataPage="settings">

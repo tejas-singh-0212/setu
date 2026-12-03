@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, Skeleton, EmptyState, ErrorState, Pill, Modal } from '../components'
+import { AppLayout, Skeleton, EmptyState, ApiErrorState, Pill, Modal } from '../components'
 import { get, patch, del, post } from '../lib/api'
 import { formatDate } from '../lib/time'
 
@@ -123,7 +123,7 @@ export default function Monitors() {
     }
   }
 
-  if (error) return <AppLayout dataPage="monitors"><div className="card"><ErrorState onRetry={load} /></div></AppLayout>
+  if (error) return <AppLayout dataPage="monitors"><div className="card"><ApiErrorState error={error} onRetry={load} /></div></AppLayout>
   if (!monitors) {
     return (
       <AppLayout dataPage="monitors">
