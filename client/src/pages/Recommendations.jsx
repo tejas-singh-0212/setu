@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, Skeleton, EmptyState, ErrorState, Pill } from '../components'
+import { AppLayout, Skeleton, EmptyState, ApiErrorState, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatDate } from '../lib/time'
 
@@ -60,7 +60,7 @@ export default function Recommendations() {
     }
   }
 
-  if (error) return <AppLayout dataPage="recommendations"><div className="card"><ErrorState onRetry={load} /></div></AppLayout>
+  if (error) return <AppLayout dataPage="recommendations"><div className="card"><ApiErrorState error={error} onRetry={load} /></div></AppLayout>
   if (!rows) {
     return (
       <AppLayout dataPage="recommendations">

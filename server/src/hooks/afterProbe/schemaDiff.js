@@ -2,7 +2,7 @@
 // Idempotent: while a drift incident is open for the monitor no second one
 // is created.
 
-const { withAdvisoryLock } = require('../../lib/advisoryLock')
+const { withBackgroundAdvisoryLock } = require('../../lib/advisoryLock')
 const { inferSchema, normalizeExpected, diffSchemas, summarize } = require('../../services/schemaDiff')
 
 module.exports = {
@@ -22,7 +22,7 @@ module.exports = {
     // same time — a scheduled tick and "Run Probe Now" — so the whole sequence
     // runs under one advisory lock; otherwise both would record the change and
     // both would open an incident.
-    await withAdvisoryLock(`drift:${monitor.id}`, async (client) => {
+    await withBackgroundAdvisoryLock(`drift:${monitor.id}`, async (client) => {
       const expectedRow = await client.query(
         `SELECT * FROM schemaversion WHERE monitor_id = $1 AND status = 'expected'
          ORDER BY created_at DESC LIMIT 1`,

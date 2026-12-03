@@ -7,13 +7,24 @@
 // Every tick re-reads the monitor row, so edits to the URL, timeout or retries
 // apply from the next probe on. A changed interval is noticed by the refresh
 // loop and the timer is rebuilt, so nothing needs a server restart.
+//
+// Probes run on the background pool (lib/db.js) and at most MAX_CONCURRENT_PROBES
+// at a time, so a cold start — which fires one probe per active monitor — can
+// never crowd out the requests that are trying to render a page.
 
 const fs = require('fs')
 const path = require('path')
-const { pool } = require('../lib/db')
+const { background } = require('../lib/db')
 const { normalizeIntervalSec } = require('./probeLogic')
 
+const { query } = background
+
 const REFRESH_MS = 30000 // pick up new / paused / re-timed monitors within 30s
+
+// Six monitors starting at once meant six HTTP requests, six TLS handshakes
+// and a burst of writes competing with the first page load of a cold instance.
+// Two keeps every monitor fresh and the instance calm.
+const MAX_CONCURRENT_PROBES = 2
 
 // monitorId → { intervalSec, timer }
 const tasks = new Map()
@@ -25,6 +36,24 @@ const inFlight = new Set()
 // Interval handles owned by init(), so stopAll() can really stop everything.
 let refreshTimer = null
 const hookTimers = []
+
+// ---- Probe slots: at most MAX_CONCURRENT_PROBES scheduled probes at once ----
+let activeProbes = 0
+const waitingProbes = []
+
+function acquireSlot() {
+  if (activeProbes < MAX_CONCURRENT_PROBES) {
+    activeProbes += 1
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => waitingProbes.push(resolve))
+}
+
+function releaseSlot() {
+  const next = waitingProbes.shift()
+  if (next) next() // the slot passes straight to the next waiter
+  else activeProbes -= 1
+}
 
 function stopTask(monitorId) {
   const entry = tasks.get(monitorId)
@@ -39,18 +68,25 @@ async function runOnce(monitorId) {
   if (!tasks.has(monitorId) || inFlight.has(monitorId)) return
   inFlight.add(monitorId)
   try {
-    // Fresh row: the monitor may have been edited, paused or deleted since the
-    // timer was created.
-    const { rows } = await pool.query(
-      `SELECT * FROM monitor WHERE id = $1 AND status = 'active'`,
-      [monitorId]
-    )
-    if (!rows.length) {
-      stopTask(monitorId)
-      return
+    await acquireSlot()
+    try {
+      // Paused or deleted while it waited for a slot.
+      if (!tasks.has(monitorId)) return
+      // Fresh row: the monitor may have been edited, paused or deleted since
+      // the timer was created.
+      const { rows } = await query(
+        `SELECT * FROM monitor WHERE id = $1 AND status = 'active'`,
+        [monitorId]
+      )
+      if (!rows.length) {
+        stopTask(monitorId)
+        return
+      }
+      const { runProbe } = require('./probes')
+      await runProbe(rows[0])
+    } finally {
+      releaseSlot()
     }
-    const { runProbe } = require('./probes')
-    await runProbe(rows[0])
   } catch (e) {
     console.error(`Scheduled probe failed for monitor ${monitorId}:`, e.message)
   } finally {
@@ -76,7 +112,7 @@ function startTask(monitor) {
 
 async function doRefresh() {
   try {
-    const { rows } = await pool.query(
+    const { rows } = await query(
       `SELECT id, name, interval_sec FROM monitor WHERE status = 'active' ORDER BY created_at`
     )
     const seen = new Set()
@@ -111,6 +147,8 @@ function refreshMonitors() {
 
 function stopAll() {
   for (const id of [...tasks.keys()]) stopTask(id)
+  // Probes still queueing for a slot see that their task is gone and leave.
+  for (const resolve of waitingProbes.splice(0)) resolve()
   if (refreshTimer) {
     clearInterval(refreshTimer)
     refreshTimer = null
@@ -143,4 +181,4 @@ function init() {
   }
 }
 
-module.exports = { init, refresh: refreshMonitors, stopAll }
+module.exports = { init, refresh: refreshMonitors, stopAll, MAX_CONCURRENT_PROBES }

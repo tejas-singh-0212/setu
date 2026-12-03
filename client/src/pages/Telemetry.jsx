@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState } from '../components'
+import { AppLayout, StatCard, Pill, Skeleton, ApiErrorState, EmptyState } from '../components'
 import { get, patch } from '../lib/api'
 import { formatTime, parseTime } from '../lib/time'
 
@@ -185,7 +185,7 @@ export default function Telemetry() {
   const alertCritical = data?.alert?.severity === 'high'
 
   if (error) {
-    return <AppLayout dataPage="telemetry"><ErrorState onRetry={load} /></AppLayout>
+    return <AppLayout dataPage="telemetry"><ApiErrorState error={error} onRetry={load} /></AppLayout>
   }
   if (!data) {
     return (

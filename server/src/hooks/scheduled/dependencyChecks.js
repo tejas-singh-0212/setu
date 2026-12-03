@@ -1,6 +1,6 @@
 // Scheduled hook (C2, Part 3) — hourly DNS + SSL checks for every active monitor.
 
-const { checkAllActive } = require('../../services/checks')
+const checks = require('../../services/checks')
 
 module.exports = {
   name: 'dependency-checks',
@@ -8,7 +8,7 @@ module.exports = {
   run: async () => {
     // The loader calls run() without awaiting, so never let a rejection escape.
     try {
-      const results = await checkAllActive()
+      const results = await checks.checkAllActive(checks.BACKGROUND)
       const opened = results.filter((r) => r.incident).length
       console.log(`dependency-checks: ${results.length} monitors checked, ${opened} SSL incidents opened`)
     } catch (e) {

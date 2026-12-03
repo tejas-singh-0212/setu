@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState } from '../components'
+import { AppLayout, StatCard, Pill, Skeleton, ApiErrorState, EmptyState } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime } from '../lib/time'
 
@@ -56,7 +56,7 @@ export default function Dependencies() {
     }
   }
 
-  if (error) return <AppLayout dataPage="dependencies"><ErrorState onRetry={load} /></AppLayout>
+  if (error) return <AppLayout dataPage="dependencies"><ApiErrorState error={error} onRetry={load} /></AppLayout>
   if (!data) {
     return (
       <AppLayout dataPage="dependencies">

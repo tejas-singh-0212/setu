@@ -86,12 +86,14 @@ All of them live in `server/.env`; `server/.env.example` is the template.
 | `CLIENT_URL` | no | Frontend origin; where users land after login (`http://localhost:5173`) |
 | `PUBLIC_BASE_URL` | no | Origin the OAuth callback URL is built on — the frontend origin when it proxies `/api` (`http://localhost:4000`) |
 | `PORT` | no | Backend port, default `4000` |
+| `DB_POOL_MAX`, `DB_QUERY_TIMEOUT_MS`, `DB_CONNECT_TIMEOUT_MS` | no | Size and timeouts of the pool that serves requests (10 / 10000 / 5000) |
+| `DB_BACKGROUND_POOL_MAX`, `DB_BACKGROUND_QUERY_TIMEOUT_MS`, `DB_BACKGROUND_CONNECT_TIMEOUT_MS` | no | Same for the pool that runs probes and scheduled checks (4 / 15000 / 10000) |
 
 Only `DATABASE_URL` is really needed. With no OAuth and no Groq key the app still works end to end; diagnosis and remedies come from the built-in rules.
 
 ## How it works
 
-**Probing.** Each active monitor has its own timer. A probe resolves DNS, makes the request through an SSRF-guarded client, retries transient failures if the monitor has retries set, records latency and status, and adjusts the health score. For API monitors, a drift check after every probe infers the shape of the JSON response and compares it with the expected contract.
+**Probing.** Each active monitor has its own timer, and at most two probes run at once on a database pool of their own, so probing can never slow down a page. A probe resolves DNS, makes the request through an SSRF-guarded client, retries transient failures if the monitor has retries set, records latency and status, and adjusts the health score. For API monitors, a drift check after every probe infers the shape of the JSON response and compares it with the expected contract.
 
 **Drift.** The first response becomes the baseline. Later ones are diffed: a removed field beside a similar new field is a rename, anything else is a removal or a type change. A breaking change records a new schema version and opens one drift incident for the monitor.
 

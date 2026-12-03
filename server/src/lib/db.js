@@ -1,4 +1,22 @@
-// Database connection using pg (PostgreSQL client)
+// Database connections using pg (PostgreSQL client)
+//
+// Two pools, on purpose:
+//   pool            — API requests and the session store.
+//   backgroundPool  — scheduled probes, their after-probe hooks and the hourly
+//                     dependency checks.
+// A probe can be slow, can queue behind a row lock, and on a serverless
+// platform can be frozen half-way when the instance is suspended. None of that
+// may take the last connection a page request needs, so background work never
+// shares the API's connections.
+//
+// Every helper below runs ONE statement in autocommit. Wrapping a single write
+// in BEGIN … COMMIT costs two extra round trips and — worse — keeps the row
+// lock and the connection open while the client is between statements. With
+// the database in another region that window is hundreds of milliseconds, and
+// a suspended instance stretches it to many seconds, so other writers queue
+// behind it. Real multi-statement transactions still exist where they are
+// needed (lib/advisoryLock.js, services/settings.js) and pass a client.
+
 const { Pool } = require('pg')
 
 const connectionString = process.env.DATABASE_URL
@@ -7,44 +25,61 @@ if (!connectionString) {
   throw new Error('DATABASE_URL environment variable is not defined')
 }
 
-const pool = new Pool({
-  connectionString,
-  max: 20,
-  idleTimeout: 30000,
-})
-
-// An 'error' on an idle client (Supabase pooler dropping idle connections,
-// network blips) would otherwise be an unhandled event → process crash.
-// The pool discards the dead client and opens a fresh one on next query.
-pool.on('error', (err) => {
-  console.error('PG idle client error (recovered, not fatal):', err.message)
-})
-
-// Query helper
-async function query(text, params) {
-  const client = await pool.connect()
-  try {
-    const result = await client.query(text, params)
-    return result
-  } finally {
-    client.release()
-  }
+function intFromEnv(name, fallback) {
+  const n = Number(process.env[name])
+  return Number.isInteger(n) && n > 0 ? n : fallback
 }
 
-// Execute a command (INSERT, UPDATE, DELETE)
-async function execute(text, params) {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const result = await client.query(text, params)
-    await client.query('COMMIT')
-    return result
-  } catch (err) {
-    await client.query('ROLLBACK')
-    throw err
-  } finally {
-    client.release()
-  }
+function createPool({ max, queryTimeoutMs, connectionTimeoutMs }) {
+  const p = new Pool({
+    connectionString,
+    max,
+    idleTimeoutMillis: 30000,
+    // Fail fast instead of queueing for ever when every connection is busy.
+    connectionTimeoutMillis: connectionTimeoutMs,
+    // Client-side ceiling for one statement: after this long the caller gets
+    // "Query read timeout" instead of waiting on a lock or a slow far side.
+    // It is the backstop, not the fix — nothing here waits on a lock for long
+    // because every helper is a single autocommit statement and background
+    // work has a pool of its own.
+    query_timeout: queryTimeoutMs,
+  })
+
+  // An 'error' on an idle client (Supabase pooler dropping idle connections,
+  // network blips) would otherwise be an unhandled event → process crash.
+  // The pool discards the dead client and opens a fresh one on next query.
+  p.on('error', (err) => {
+    console.error('PG idle client error (recovered, not fatal):', err.message)
+  })
+
+  return p
 }
 
-module.exports = { query, execute, pool }
+const pool = createPool({
+  max: intFromEnv('DB_POOL_MAX', 10),
+  queryTimeoutMs: intFromEnv('DB_QUERY_TIMEOUT_MS', 10000),
+  connectionTimeoutMs: intFromEnv('DB_CONNECT_TIMEOUT_MS', 5000),
+})
+
+const backgroundPool = createPool({
+  max: intFromEnv('DB_BACKGROUND_POOL_MAX', 4),
+  queryTimeoutMs: intFromEnv('DB_BACKGROUND_QUERY_TIMEOUT_MS', 15000),
+  connectionTimeoutMs: intFromEnv('DB_BACKGROUND_CONNECT_TIMEOUT_MS', 10000),
+})
+
+// query: read one statement. execute: write one statement. Both are the same
+// call now that a single statement needs no explicit transaction; the two
+// names stay so call sites still say what they mean.
+const helpers = (p) => ({
+  query: (text, params) => p.query(text, params),
+  execute: (text, params) => p.query(text, params),
+})
+
+module.exports = {
+  ...helpers(pool),
+  pool,
+  backgroundPool,
+  // Same helpers bound to the background pool, for the probe scheduler, the
+  // after-probe hooks and the scheduled dependency checks.
+  background: { ...helpers(backgroundPool), pool: backgroundPool },
+}
