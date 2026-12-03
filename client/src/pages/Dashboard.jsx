@@ -226,16 +226,16 @@ export default function Dashboard() {
                 <li className="px-5 py-6 text-sm text-slate-500">No active incidents — all monitors healthy.</li>
               )}
               {incidents.map((inc) => {
-                const isRecovery = inc.kind === 'recovery'
-                const variant = isRecovery ? 'ok' : SEVERITY_PILL[inc.severity] || 'neutral'
-                const to = isRecovery ? '/history' : FEED_LINK[inc.type] || '/incidents'
+                const isResolved = inc.kind === 'resolved'
+                const variant = isResolved ? 'ok' : SEVERITY_PILL[inc.severity] || 'neutral'
+                const to = isResolved ? '/history' : FEED_LINK[inc.type] || '/incidents'
                 return (
                   <li key={`${inc.kind}-${inc.id}`} className="px-5 py-3.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <Pill variant={variant}>
-                            {isRecovery ? '✓ Recovery' : inc.type === 'drift' ? 'Drift' : inc.type === 'latency' ? 'Latency' : inc.type === 'dependency' ? 'Dependency' : 'Error'}
+                            {isResolved ? '✓ Resolved' : inc.type === 'drift' ? 'Drift' : inc.type === 'latency' ? 'Latency' : inc.type === 'dependency' ? 'Dependency' : 'Error'}
                           </Pill>
                           <span className="text-xs text-slate-400">{inc.time}</span>
                         </div>

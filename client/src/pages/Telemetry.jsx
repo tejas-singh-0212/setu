@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState, Overlay } from '../components'
-import { get, post } from '../lib/api'
+import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState } from '../components'
+import { get } from '../lib/api'
 import { formatTime, parseTime } from '../lib/time'
 
 const RANGES = ['1h', '6h', '24h', '7d']
@@ -147,70 +147,6 @@ function TelemetryCurve({ curve, threshold, range }) {
   )
 }
 
-// ---------- Remedy approval overlay ----------
-
-const REMEDY_LABELS = { timeout: 'Increase client timeout', retry: 'Add retry with exponential backoff', cache: 'Cache idempotent responses' }
-
-function RemedyOverlay({ remedy, alert, onClose, onDone }) {
-  const [state, setState] = useState({ step: 'confirm', error: null })
-
-  const apply = async () => {
-    setState({ step: 'running', error: null })
-    try {
-      // Part 2 recovery flow: propose → approve (human gate) → verify (post-check).
-      const action = await post('/api/recovery', { incidentId: alert.incidentId, kind: remedy.kind, payload: remedy.payload })
-      await post(`/api/recovery/${action.id}/approve`)
-      const verified = await post(`/api/recovery/${action.id}/verify`)
-      setState({ step: 'done', error: null, verified })
-      onDone && onDone()
-    } catch (e) {
-      const msg = e.status === 404 ? 'The recovery service is not available yet.' : e.message
-      setState({ step: 'confirm', error: msg })
-    }
-  }
-
-  return (
-    <Overlay isOpen onClose={onClose}>
-      <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-        <div>
-          <Pill variant="warn">Approval required</Pill>
-          <h2 className="text-xl font-bold text-ink mt-3">{REMEDY_LABELS[remedy.kind]}</h2>
-          <p className="text-sm text-muted mt-1">
-            {alert.monitorName} · <span className="font-mono">{remedy.summary}</span>
-          </p>
-        </div>
-        <button type="button" className="btn-secondary !p-2" onClick={onClose} aria-label="Close">✕</button>
-      </div>
-
-      <div className="flex flex-wrap gap-2 mt-4">
-        <Pill variant="neutral">Dry-run first</Pill>
-        <Pill variant="neutral">Post-check enabled</Pill>
-      </div>
-      <p className="text-sm text-muted mt-4">
-        Setu runs this config change as a dry-run, then applies it and runs a post-check probe to verify recovery.
-      </p>
-
-      {state.error && <p className="text-sm text-bad mt-4" role="alert">{state.error}</p>}
-      {state.step === 'done' && (
-        <p className="text-sm text-ok mt-4" role="status">
-          Remedy approved and executed. {state.verified?.postCheckOk === false ? 'Post-check failed — see History.' : 'Post-check passed.'}
-        </p>
-      )}
-
-      <div className="grid grid-cols-2 gap-3 mt-6">
-        <button type="button" className="btn-secondary w-full" onClick={onClose}>
-          {state.step === 'done' ? 'Close' : 'Cancel'}
-        </button>
-        {state.step !== 'done' && (
-          <button type="button" className="btn-primary w-full" onClick={apply} disabled={state.step === 'running'}>
-            {state.step === 'running' ? 'Applying…' : 'Approve & Apply'}
-          </button>
-        )}
-      </div>
-    </Overlay>
-  )
-}
-
 // ---------- Page ----------
 
 export default function Telemetry() {
@@ -221,7 +157,6 @@ export default function Telemetry() {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [expanded, setExpanded] = useState(null)
-  const [remedy, setRemedy] = useState(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -424,11 +359,15 @@ export default function Telemetry() {
                     type="button"
                     className="btn-primary mt-5 disabled:opacity-50"
                     disabled={!alert.incidentId}
-                    onClick={() => setRemedy(r)}
+                    onClick={() => navigate(`/diff/${alert.incidentId}`)}
                   >
-                    ⚡ Apply Remedy
+                    Open incident →
                   </button>
-                  {!alert.incidentId && <p className="text-xs text-muted mt-2">No open latency incident to recover.</p>}
+                  <p className="text-xs text-muted mt-2">
+                    {alert.incidentId
+                      ? 'Setu suggests; the fix is yours to apply.'
+                      : 'No open latency incident.'}
+                  </p>
                 </>
               ) : (
                 <button type="button" className="btn-secondary mt-5" onClick={() => navigate('/settings')}>{r.cta}</button>
@@ -503,7 +442,6 @@ export default function Telemetry() {
         </section>
       </div>
 
-      {remedy && <RemedyOverlay remedy={remedy} alert={alert} onClose={() => setRemedy(null)} onDone={load} />}
     </AppLayout>
   )
 }

@@ -1,7 +1,7 @@
 # Setu — Automated Website & API Maintenance Platform
 
 > **SANGAM Hackathon · PS-10 · Team Vanguard (Team 10)**
-> A central web platform that monitors websites and REST APIs, detects anomalies and schema drift, diagnoses probable root causes (rules + LLM + RAG), and recovers safely through a human approval gate — with a full audit history. Demo target: **REST Countries API**.
+> A central web platform that monitors websites and REST APIs, detects anomalies and schema drift, diagnoses probable root causes (rules + LLM + RAG), and suggests a tentative fix for the team that owns the upstream — with a full audit history. Setu never writes to the APIs it monitors. Demo target: **REST Countries API**.
 
 ---
 
@@ -35,9 +35,9 @@
 | Dependency health | Hourly DNS + SSL-expiry checks, rate-limit (HTTP 429) detection |
 | API contract / schema drift | Every API response is diffed against the expected schema (rename / remove / type change) |
 | Intelligent diagnosis | Rules first, pgvector RAG over past fixes, then an LLM narrative with confidence |
-| Safe automated recovery | Config-only actions (timeout, retry, cache, schema rollback) → **human approval** → execute → post-check probe |
+| Suggested fixes | One stored, tentative fix per incident (`field_mapping`, `schema_update`, `retry`, `timeout`, `cache`, `interval`, `manual`) — advice for the upstream's owners; nothing is applied |
 | Maintenance recommendations | Cards derived from each user's own incidents and dependency checks |
-| History & reporting | Schema versions, audit trail, MTTR, recovery effectiveness |
+| History & reporting | Schema versions, audit trail, MTTR, suggested-fix coverage, pending vs resolved incidents |
 
 ---
 
@@ -52,7 +52,7 @@
                  │ server/  Express (4000)      │─────▶│ PostgreSQL + pgvector    │
                  │  • OAuth sessions            │      │ (Supabase)               │
                  │  • probe scheduler + hooks   │      └──────────────────────────┘
-                 │  • diagnosis / recovery      │
+                 │  • diagnosis / suggestions   │
                  │  • SSRF-guarded probe client │─────▶ monitored websites & APIs
                  │                              │─────▶ LLM API (OpenRouter-compatible)
                  └──────────────┬───────────────┘
@@ -202,27 +202,21 @@ Opening an incident triggers `services/diagnosis.js`:
 2. **RAG** retrieves similar past fixes from pgvector — shared knowledge rows plus *the owner's own* verified fixes only.
 3. **LLM** (if configured) writes a two-sentence root cause + next action. Any LLM failure falls back to rules — never a 5xx.
 
-For drift incidents the backend also asks the **RAG pipeline** for a schema-fix suggestion (field mappings citing retrieved historical fixes). Suggestions always require human approval.
+### Suggested fixes (stored, never applied)
 
-The loop is closed in both directions:
-
-- **In** — `POST /api/recovery/:id/verify` runs a post-check probe; only when it passes is the fix indexed back into the pipeline (`POST /internal/v1/fixes`), as a `verified_production` record scoped to the reviewer's `user_id`. That is what makes those suggestions appear for *this* account only.
-- **Evidence is checked, not trusted** — `evidenceIds` on a proposed transform are intersected with the `retrieved_fix_ids` of the suggestion the reviewer was actually shown; anything invented by the client is dropped before the audit row is written.
-- **Cache invalidation** — the suggestion cached on `Incident.diagnosis.ragSuggestion` is dropped whenever the expected contract moves (approve, rollback) or the pipeline endpoint / fixture policy changes.
-
-### Recovery (approval-gated)
+Setu sees the response contract of an API it does not own. It cannot read or modify the upstream codebase, so no claim of "applying" a fix is made anywhere in the product.
 
 ```
-propose ──▶ approve (human gate) ──▶ execute config action ──▶ verify (post-check probe)
-                                                                  ├─ pass → action verified, incident resolved, fix indexed into RAG
-                                                                  └─ fail → action failed, incident failed
+incident ──▶ suggest (LLM, rules fallback) ──▶ Incident.suggestion (jsonb)
+                                                      │
+                                                      └─▶ read-only card in the UI; shaped for the RAG pipeline later
 ```
 
-- Allowed actions: `timeout`, `retry`, `cache`, `transform`, `mapping_rollback` — Setu-controlled configuration only, never code or the upstream service.
-- Actions always target the incident's own monitor; `timeoutMs` is bounded to 1000–30000 and `retries` to 0–5.
-- **Max recovery actions per hour** (Settings, default 3) is enforced at approval time.
-- `requireApproval` and `dryRunDefault` are locked ON.
-- Every step writes an incident event and an audit-log row.
+- `POST /api/incidents/:id/suggest` builds a prompt from the incident (plus both contracts for drift), makes **one** LLM call, validates the JSON against an allow-list of kinds, and stores it as `Incident.suggestion`. A stored suggestion is returned as-is unless `{force:true}` is passed — no repeated spend.
+- No LLM configured, or the call fails → a rules-based suggestion is generated instead. The feature degrades, it does not break.
+- Advice only: every payload carries `appliesChanges: false`, and the UI says so. There is no approval gate because there is nothing to approve — **no execution, no post-check, no rollback**.
+- Humans close the loop: `POST /api/incidents/:id/resolve` sets `status='resolved'` + `closed_at`, `POST /api/incidents/:id/reopen` undoes it. History shows incidents as **pending** or **resolved**.
+- Storage is deliberately RAG-ready: the same `{kind, title, summary, detail:{steps,mappings}, confidence}` shape is what the pipeline will return once wired, so only `fixSuggestions.suggest()` changes later.
 
 ---
 
@@ -234,12 +228,12 @@ propose ──▶ approve (human gate) ──▶ execute config action ──▶
 | Add Monitor | `/onboarding` | Create website or API monitor |
 | Dashboard | `/`, `/dashboard` | Health, open incidents, latency, dependency warnings |
 | Monitors | `/monitors` | Pause/resume, probe now, delete |
-| Incidents | `/incidents` | Filters, diagnosis, recovery panel |
-| Diff & Approval | `/diff`, `/diff/:id` | Expected vs detected schema, RAG suggestion, approve/reject |
-| Recommendations | `/recommendations` | Apply (through the approval gate) or dismiss |
+| Incidents | `/incidents` | Filters, diagnosis, suggested fix, mark resolved / reopen |
+| Incident diagnosis | `/diff`, `/diff/:id` | Expected vs detected schema, root cause, read-only suggested fix |
+| Recommendations | `/recommendations` | Mark as read (`/acknowledge`) or dismiss |
 | Telemetry | `/telemetry` | p50/p99, SLA breaches, slow calls, consecutive-slow alert |
 | Dependencies | `/dependencies` | DNS/SSL status, check now, renewal reminders |
-| History & Reports | `/history` | Schema versions, rollback, audit trail, MTTR, effectiveness |
+| History & Reports | `/history` | Schema versions (read-only), audit trail, MTTR, suggested-fix coverage, pending vs resolved |
 | Settings | `/settings` | Thresholds, probe interval, RAG toggle, LLM status |
 | UI States | `/states` | Loading / empty / error state gallery (no auth) |
 
@@ -264,19 +258,16 @@ All endpoints are under `/api`, return JSON, and (except auth entry points and `
 | GET | `/probes?monitor=&range=` | Probe history (`1h`, `6h`, `24h`, `7d`) |
 | GET | `/incidents?type=&status=&range=&q=` | Incident list |
 | GET | `/incidents/:id` | Detail + diagnosis + events + actions + drift context |
-| POST | `/recovery` | Propose an action `{incidentId, kind, payload}` (never executes) |
-| POST | `/recovery/:id/approve` | Human gate: approve and execute |
-| POST | `/recovery/:id/reject` | Reject a pending action |
-| POST | `/recovery/:id/verify` | Post-check probe → verified / failed |
 | GET / POST | `/recommendations` | List / create |
-| POST | `/recommendations/:id/apply`, `/:id/dismiss` | Apply (returns pending action) / dismiss |
+| POST | `/recommendations/:id/acknowledge`, `/:id/dismiss` | Mark a card as read (executes nothing) / dismiss |
 | GET | `/telemetry?range=&monitor=` | Latency stats, curve, slow calls, alert |
 | GET | `/dependencies` | Latest DNS/SSL check per monitor |
 | POST | `/dependencies/:monitorId/check` | Run DNS + SSL check now |
 | POST | `/dependencies/remind` | Create a renewal recommendation |
 | GET | `/history` | Schema versions + audit trail |
-| POST | `/history/rollback/:versionId` | Make a schema version the expected one |
-| GET | `/reports?range=7d\|30d\|90d` | Stats, recovery effectiveness, incident history |
+| POST | `/incidents/:id/suggest` | Generate and store the tentative fix (`{force:true}` regenerates) |
+| POST | `/incidents/:id/resolve`, `/:id/reopen` | Human closes / reopens an incident |
+| GET | `/reports?range=7d\|30d\|90d` | Stats, suggested-fix coverage, incident history |
 | GET / PUT | `/settings` | Read / update whitelisted settings |
 | GET | `/llm/status` | LLM + RAG status (no secrets) |
 
@@ -287,9 +278,9 @@ All endpoints are under `/api`, return JSON, and (except auth entry points and `
 ## Security model
 
 - **Authentication:** Google/GitHub OAuth; sessions stored server-side in Postgres, `SameSite=Lax` cookies. The demo-user fallback is disabled when `NODE_ENV=production`.
-- **Tenant isolation:** every route filters by the session user; recovery actions are pinned to the incident's own monitor and re-check ownership at approve and verify; RAG retrieval only returns shared knowledge plus the caller's own fixes.
+- **Tenant isolation:** every route filters by the session user; suggestions and resolve/reopen are pinned to the incident's own monitor; RAG retrieval only returns shared knowledge plus the caller's own fixes.
 - **SSRF protection** (`server/src/lib/netGuard.js`): monitor URLs are validated at creation, and every outbound probe re-validates **each redirect hop** and checks the **resolved IP at connect time**, which blocks DNS-rebinding tricks. Private, loopback, link-local/metadata (`169.254.169.254`), CGNAT and multicast ranges are refused.
-- **Recovery safety:** config-only actions, bounded values, an hourly limit enforced at execution under a per-user lock, mandatory approval, post-check verification, full audit log.
+- **Scope:** no write path to any monitored API. The only mutations are Setu's own rows (incidents, suggestions, settings), each written with an audit-log entry.
 - **RAG service:** bound to `127.0.0.1`, authenticated with `RAG_SERVICE_TOKEN`, request fields length-limited, model output validated (only cited evidence IDs are accepted).
 - **Errors:** in production, 5xx responses return a generic message; details are logged server-side.
 - **Secrets:** only in `.env` (git-ignored); `/api/llm/status` never returns keys.
@@ -336,7 +327,7 @@ npm run build
 
 The backend has no automated test suite yet; verify it end-to-end by running the demo flow below.
 
-**Demo flow (REST Countries story):** Dashboard → open the *Schema drift detected on REST Countries API* incident → review the diff and RAG suggestion on Diff & Approval → approve the mapping → post-check passes → see the resolution in History & Reports.
+**Demo flow (REST Countries story):** Dashboard → open the *Schema drift detected on REST Countries API* incident → review the contract diff, root cause and suggested fix → mark the incident resolved once the upstream fix lands → see pending vs resolved in History & Reports.
 
 ---
 
@@ -344,10 +335,8 @@ The backend has no automated test suite yet; verify it end-to-end by running the
 
 ```
 setu/
-├── README.md               ← you are here
-├── context.md              ← product, design system, screen specs, API contract
-├── guide.md                ← team setup, golden rules, skeletons, navigation map
-├── parts.md                ← the 3 coding briefs + ownership matrix
+├── README.md               ← you are here (setup, architecture, API, troubleshooting)
+├── context.md              ← product, design system, screen specs, API contract, rules
 ├── setup-db.sql            ← schema + demo seed (single source of truth, idempotent)
 ├── start-rag.sh            ← starts the RAG pipeline on 127.0.0.1:8000
 ├── server/                 ← Express backend
@@ -357,14 +346,14 @@ setu/
 │       ├── lib/            ← db.js (pg pool), netGuard.js (SSRF-safe HTTP)
 │       ├── middleware/     ← auth (OAuth + requireAuth), error handler
 │       ├── routes/         ← one file per /api/<name>
-│       ├── services/       ← probes, anomaly, diagnosis, recovery, rag, telemetry…
+│       ├── services/       ← probes, anomaly, diagnosis, fixSuggestions, rag, telemetry…
 │       └── hooks/          ← afterProbe/ and scheduled/ drop-in hooks
 ├── rag_pipeline/           ← FastAPI + Chroma schema-fix suggestion service
 │   ├── api.py              ← HTTP API
 │   ├── retrieve_fixes.py   ← per-user filtered vector search
 │   ├── llm_client.py       ← Groq call + strict output validation
 │   ├── index_fixes.py      ← builds chroma_db from data/
-│   ├── data/               ← approved synthetic fixes (demo dataset)
+│   ├── data/               ← synthetic demo fixes (RAG dataset)
 │   └── tests/
 └── client/                 ← React + Vite + Tailwind
     └── src/{pages, components, lib, styles}
@@ -379,8 +368,7 @@ setu/
 | Backend exits with `DATABASE_URL environment variable is not defined` | Create `server/.env` from `.env.example` |
 | Login lands on `{"error":"Not found"}` or loops back to `/login` | Check `CLIENT_URL` and the OAuth callback URIs; make sure `setup-db.sql` created the `session` table |
 | RAG service crashes on start (`Collection ... does not exist`) | Run `python index_fixes.py` first |
-| Diff & Approval shows built-in suggestions only | RAG service is down, `GROQ_API_KEY`/`GROQ_MODEL` missing, or `RAG_SERVICE_TOKEN` differs between the two services |
-| RAG suggestions return `401` | `RAG_SERVICE_TOKEN` mismatch — set it once in `server/.env` and restart both services |
+| Suggested-fix badge reads **Rules** instead of **LLM** | `LLM_API_URL`/`LLM_API_KEY` unset or the endpoint is unreachable — the rules fallback is deliberate, not a failure |
 | Diagnosis is always rules-only | `LLM_API_KEY` empty or the endpoint is unreachable (expected in keyless mode) |
 | `column "user_id" does not exist` in logs | Re-run `setup-db.sql` to apply the latest migration |
 | Probe error `Blocked request to private or metadata address` | The target (or a redirect) points to a private IP — by design |
@@ -395,9 +383,9 @@ Open items from the latest audit, not yet addressed:
 - `PATCH /monitors/:id` does not validate values; non-UUID ids return 500.
 - Health score only decreases; `retries` / `cache_enabled` are stored but not yet used by the prober.
 - Session id is not regenerated at login; no rate limiting or security headers (helmet).
-- Every drift-incident view calls the RAG service (no caching).
+- Opening a drift incident no longer calls the RAG service: the suggestion is generated on demand and stored, so the RAG path is not wired yet (the seam is in `services/fixSuggestions.js`).
 - Frontend dev dependencies (`vite`, `react-router-dom`) have published advisories — upgrade before deploying.
-- Recovery "verified" means the post-check probe returned HTTP OK; it does not re-check the schema.
+- A suggested fix is advice generated from observed evidence; Setu cannot verify whether it was applied upstream — which is why the incident is closed by a human.
 
 ---
 

@@ -1,6 +1,6 @@
 // LLM client (Part 2) — one OpenAI-compatible chat() against the central
 // OSS inference endpoint. Never throws to callers: set LlmUnavailable and let
-// callers fall back to rules (parts.md C4 / context.md §1).
+// callers fall back to rules (context.md §9 R1/R2).
 
 class LlmUnavailable extends Error {
   constructor(message) {

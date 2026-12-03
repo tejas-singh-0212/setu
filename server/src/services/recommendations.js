@@ -1,11 +1,11 @@
-// Recommendations service (Part 2) — apply/dismiss.
+// Recommendations service (Part 2) — acknowledge/dismiss. Acknowledging a card
+// records that a human has read it; nothing is executed against any upstream.
 // Rows are per user AND derived from that user's own data: on first list we
 // build cards from THEIR monitors/incidents/dependency checks, so two
 // accounts never see the same set (an account with no data sees none).
 
 const { query } = require('../lib/db')
 const { toIso } = require('../lib/time')
-const recoverySvc = require('./recovery')
 
 function toDto(r, monitorName) {
   return {
@@ -29,7 +29,7 @@ async function buildFor(userId) {
     if (recs.length < 4 && !recs.some((x) => x.title === r.title)) recs.push(r)
   }
 
-  // 1. Open drift incident → schema-fix (transform) recommendation
+  // 1. Open drift incident → field-remap recommendation
   const drift = await query(
     `SELECT i.title, i.probable_cause, m.id AS monitor_id, m.name
      FROM incident i JOIN monitor m ON m.id = i.monitor_id
@@ -142,8 +142,10 @@ async function list(userId) {
   return rows.map((r) => toDto(r, r.monitor_name))
 }
 
-// apply → status open→applied, returns a PENDING RecoveryAction for the approval flow
-async function apply(id, userId) {
+// acknowledge → status open→acknowledged. A card is a note, not a task the
+// product can carry out: Setu never executes a recommendation against the
+// upstream. The verb is the whole story, so the route and the method match it.
+async function acknowledge(id, userId) {
   const { rows } = await query(`SELECT * FROM recommendation WHERE id = $1 AND user_id = $2`, [id, userId])
   if (!rows.length) {
     const e = new Error('Recommendation not found')
@@ -157,33 +159,8 @@ async function apply(id, userId) {
     throw e
   }
 
-  const action = rec.action || {}
-  // Actions the recovery engine can execute → go through the approval gate.
-  const executable = ['timeout', 'retry', 'cache', 'transform', 'mapping_rollback'].includes(action.kind)
-
-  let pendingAction = null
-  if (executable && rec.monitor_id) {
-    // Attach to this monitor's open incident when there is one, else propose
-    // against a synthetic path: recovery.propose requires an incident, so use
-    // an open incident of any type for the monitor, creating none.
-    const inc = await query(
-      `SELECT id FROM incident WHERE monitor_id = $1 AND status NOT IN ('resolved', 'failed')
-       ORDER BY opened_at DESC LIMIT 1`,
-      [rec.monitor_id]
-    )
-    if (inc.rows[0]) {
-      pendingAction = await recoverySvc.propose({
-        incidentId: inc.rows[0].id,
-        kind: action.kind,
-        payload: { ...action, monitorId: rec.monitor_id, recommendationId: rec.id },
-        actor: userId,
-        userId,
-      })
-    }
-  }
-
-  await query(`UPDATE recommendation SET status = 'applied' WHERE id = $1 AND user_id = $2`, [id, userId])
-  return { recommendation: toDto({ ...rec, status: 'applied' }), action: pendingAction }
+  await query(`UPDATE recommendation SET status = 'acknowledged' WHERE id = $1 AND user_id = $2`, [id, userId])
+  return toDto({ ...rec, status: 'acknowledged' })
 }
 
 async function dismiss(id, userId) {
@@ -226,4 +203,4 @@ async function create({ monitorId = null, title, why, action = {}, source = 'tel
   return toDto(rows[0])
 }
 
-module.exports = { list, apply, dismiss, create, ensureSeeded }
+module.exports = { list, acknowledge, dismiss, create, ensureSeeded }

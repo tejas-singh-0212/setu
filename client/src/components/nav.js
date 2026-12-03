@@ -18,4 +18,4 @@ export const activeKeyFor = (dataPage) =>
   dataPage === 'diff' ? 'incidents' : dataPage === 'states' ? 'dashboard' : dataPage
 
 // Extra crumb for pages that live under another nav item
-export const SUB_PAGES = { diff: 'Diff & Approval', states: 'UI States' }
+export const SUB_PAGES = { diff: 'Incident diagnosis', states: 'UI States' }

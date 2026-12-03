@@ -63,9 +63,9 @@ async function suggestFix(change, userId, timeoutMs = 10000) {
   }
 }
 
-// Index a verified drift fix into the RAG pipeline (non-fatal on failure).
+// Index a drift fix into the RAG pipeline (non-fatal on failure).
 // `authorized` must be true only after the caller has proven the fix belongs to
-// `userId` (the recovery action's owner) — see services/recovery.verify(). This
+// `userId` (the incident's owner). This
 // endpoint writes rows that later feed *this user's* suggestions, so it must
 // never be reachable for a fix the user does not own.
 async function indexFix(fix, userId, timeoutMs = 4000) {

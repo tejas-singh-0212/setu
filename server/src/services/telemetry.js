@@ -132,7 +132,7 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
   const alertMonitor = monitorsRes.rows.find((m) => m.id === worst.monitorId) || null
   const alertActive = worst.consecutive >= consecutiveTrigger
 
-  // Link the alert to the open latency incident (if any) so the client can start recovery.
+  // Link the alert to the open latency incident (if any) so the client can open it.
   let incidentId = null
   if (alertMonitor) {
     const inc = await query(

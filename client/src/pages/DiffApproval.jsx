@@ -1,9 +1,13 @@
-// Diff & Approval — context.md §5.6 (drift incident detail, v1 diff layout +
-// AI root cause + suggested recovery actions through the approval gate)
+// Incident diagnosis — context.md §5.6, revised.
+//
+// Setu monitors an API it does not own: it can see the response contract but it
+// cannot read or modify the upstream codebase. So this page shows a *tentative*
+// fix and nothing else. There is no approve button, no execution, no post-check
+// and no rollback — those implied powers Setu does not have.
 
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { AppLayout, Skeleton, ErrorState, Pill, Overlay } from '../components'
+import { AppLayout, Skeleton, ErrorState, Pill } from '../components'
 import { get, post } from '../lib/api'
 import { formatTime } from '../lib/time'
 
@@ -30,7 +34,6 @@ function buildRows(expectedSchema, detectedSchema) {
   const removed = expNames.filter((n) => !(n in det))
   const added = detNames.filter((n) => !(n in exp))
 
-  // Rename pairing: detected name extends/contains the removed name
   const renameOf = {} // detectedName → expectedName
   const used = new Set()
   for (const a of added) {
@@ -68,71 +71,26 @@ const CHANGE_PILL = {
   added: { variant: 'ok', label: 'added' },
 }
 
-// ---------- suggested actions (spec §5.6) ----------
-
-// RAG pipeline suggestion (server-provided via /incidents/:id → drift.suggestion).
-// Returns [] whenever the pipeline is offline/abstained — the built-in
-// suggestions below remain as the fallback, so the page always works.
-function ragSuggestions(drift) {
-  const s = drift?.suggestion
-  if (!s || s.status !== 'suggested' || !Array.isArray(s.mappings) || !s.mappings.length) return []
-  const detectedId = drift?.detected?.id
-  const detail = s.mappings
-    .map((m) => `${m.source_path} → ${m.target_path} (${m.operation})`)
-    .join(' · ')
-  return [
-    {
-      key: 'rag-transform',
-      title: 'Apply RAG-suggested mapping',
-      detail: `${s.summary} — ${detail}`,
-      kind: 'transform',
-      payload: detectedId ? { versionId: detectedId, mappings: s.mappings, evidenceIds: s.retrieved_fix_ids } : {},
-      rag: true,
-      synthetic: Boolean(s.contains_synthetic_evidence),
-      evidenceCount: s.retrieved_fix_ids?.length || 0,
-    },
-  ]
-}
-
-function suggestionsFor(drift) {
-  const detectedId = drift?.detected?.id
-  const expectedId = drift?.expected?.id
-  return [
-    {
-      key: 'transform',
-      title: 'Apply transform',
-      detail: 'Remap `capital` → `capital_city` + coerce `population` number→string',
-      kind: 'transform',
-      payload: detectedId ? { versionId: detectedId } : {},
-    },
-    {
-      key: 'rollback',
-      title: 'Rollback to schema v1.1',
-      detail: 'Restore the last expected contract and supersede the detected one',
-      kind: 'mapping_rollback',
-      payload: expectedId ? { versionId: expectedId } : {},
-    },
-    {
-      key: 'timeout',
-      title: 'Set fallback timeout 5s',
-      detail: 'Absorb slow upstream responses while the contract settles',
-      kind: 'timeout',
-      payload: { timeoutMs: 5000 },
-    },
-  ]
+const KIND_LABEL = {
+  field_mapping: 'Field mapping',
+  schema_update: 'Contract update',
+  retry: 'Retry with backoff',
+  timeout: 'Timeout',
+  cache: 'Cache',
+  interval: 'Polling interval',
+  manual: 'Manual investigation',
 }
 
 // ---------- page ----------
 
-export default function DiffApproval() {
+export default function IncidentDiagnosis() {
   const navigate = useNavigate()
   const { id } = useParams()
   const [detail, setDetail] = useState(null)
   const [ragCount, setRagCount] = useState(null)
   const [error, setError] = useState(null)
-  const [confirming, setConfirming] = useState(null) // selected suggestion
-  const [phase, setPhase] = useState('idle') // idle | running | done
-  const [phaseMsg, setPhaseMsg] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState(null)
 
   const load = useCallback(async () => {
     setError(null)
@@ -152,10 +110,6 @@ export default function DiffApproval() {
         }
       }
       const d = await get(`/incidents/${incidentId}`)
-      if (d.incident.type !== 'drift') {
-        setError(new Error('That incident is not a schema drift — open it from Incidents.'))
-        return
-      }
       setDetail(d)
       try {
         const llm = await get('/llm/status')
@@ -168,37 +122,45 @@ export default function DiffApproval() {
 
   useEffect(() => { load() }, [load])
 
-  const execute = async () => {
-    const s = confirming
-    setPhase('running')
-    setPhaseMsg(null)
+  // Generate (or regenerate) the tentative fix. One LLM call, stored on the
+  // incident; nothing is applied.
+  const suggest = async (force) => {
+    setBusy(true)
+    setNotice(null)
     try {
-      const action = await post('/recovery', {
-        incidentId: detail.incident.id,
-        kind: s.kind,
-        payload: s.payload,
-      })
-      await post(`/recovery/${action.id}/approve`)
-      const verified = await post(`/recovery/${action.id}/verify`)
-      setPhase('done')
-      setPhaseMsg(verified.postCheckOk
-        ? 'Recovery applied and verified — post-check passed.'
-        : 'Recovery executed but the post-check failed — see History & Reports.')
-      // The contract moved: reload so the displayed suggestion/versions are not stale.
+      await post(`/incidents/${detail.incident.id}/suggest`, force ? { force: true } : {})
       await load()
+      setNotice('Suggested fix generated.')
     } catch (e) {
-      setPhase('idle')
-      setPhaseMsg(e.message)
+      setNotice(e.message)
+    } finally {
+      setBusy(false)
     }
   }
 
-  const reject = async () => {
+  const resolve = async () => {
+    setBusy(true)
     try {
-      const pending = (detail.actions || []).find((a) => a.status === 'pending')
-      if (pending) await post(`/recovery/${pending.id}/reject`)
-      navigate('/incidents')
+      await post(`/incidents/${detail.incident.id}/resolve`)
+      await load()
+      setNotice('Incident marked resolved.')
     } catch (e) {
-      setPhaseMsg(e.message)
+      setNotice(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const reopen = async () => {
+    setBusy(true)
+    try {
+      await post(`/incidents/${detail.incident.id}/reopen`)
+      await load()
+      setNotice('Incident reopened.')
+    } catch (e) {
+      setNotice(e.message)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -224,109 +186,102 @@ export default function DiffApproval() {
     )
   }
 
-  const { incident, monitor, drift, actions } = detail
+  const { incident, monitor, drift, suggestion } = detail
   const diagnosis = incident.diagnosis
   const rows = drift ? buildRows(drift.expected, drift.detected) : []
-  const suggestions = [...ragSuggestions(drift), ...suggestionsFor(drift)]
+  const isResolved = incident.status === 'resolved'
 
   return (
     <AppLayout dataPage="diff">
-      {/* Guardrail banner */}
+      {/* Scope banner — the honest version of the old guardrail */}
       <div className="rounded-xl border border-brand/30 bg-brand/5 px-5 py-3.5 mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm text-ink">
           <span className="text-brand font-bold" aria-hidden="true">🛡</span>
           <span>
-            <strong>Guardrail:</strong> recovery is Setu-controlled <em>config only</em> — every action passes
-            your approval gate, then a post-check probe verifies it.
+            <strong>Read-only:</strong> Setu does not own this API. It detects the change and
+            suggests a fix — the fix itself has to be made in the upstream codebase.
           </span>
         </div>
-        <div className="flex gap-2">
-          <button className="btn-secondary text-xs" onClick={() => navigate('/history')}>Rollback points →</button>
-          <button className="btn-secondary text-xs" onClick={() => navigate('/incidents')}>← Incidents</button>
-        </div>
+        <button className="btn-secondary text-xs" onClick={() => navigate('/incidents')}>← Incidents</button>
       </div>
 
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
         <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-2xl font-bold text-ink">Diff &amp; Approval</h1>
-            <Pill variant="bad">drift</Pill>
+          <div className="flex items-center gap-2 mb-1">
+            <Pill variant={isResolved ? 'ok' : 'warn'}>{incident.status}</Pill>
+            <Pill variant="neutral">{incident.type}</Pill>
             <Pill variant={incident.severity === 'high' ? 'bad' : 'warn'}>{incident.severity}</Pill>
-            <Pill variant={incident.status === 'open' ? 'bad' : 'warn'}>{incident.status}</Pill>
           </div>
-          <p className="text-slate-500 text-sm mt-1.5">
-            {monitor.name} · <span className="font-mono text-xs">{monitor.url}</span>
+          <h1 className="text-2xl font-bold text-ink">{incident.title}</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            {monitor?.name} · <span className="font-mono text-xs">{monitor?.url}</span>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Opened {formatTime(incident.openedAt)}
+            {incident.closedAt ? ` · Closed ${formatTime(incident.closedAt)}` : ''}
           </p>
         </div>
-        <div className="text-right text-xs text-slate-400">
-          <p>{formatTime(incident.openedAt)}</p>
-          <p className="mt-1">{actions.length ? `${actions.length} recovery attempt(s)` : 'no recovery attempted yet'}</p>
+        <div className="flex gap-2">
+          {isResolved ? (
+            <button className="btn-secondary text-sm" onClick={reopen} disabled={busy}>Reopen incident</button>
+          ) : (
+            <button className="btn-primary text-sm" onClick={resolve} disabled={busy}>Mark resolved</button>
+          )}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Left — AST-ish side-by-side diff (2 cols) */}
-        <section className="xl:col-span-2 card !p-0 overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-bold text-ink">Contract diff</h2>
-            <div className="flex gap-2 text-xs">
-              <Pill variant="neutral">{drift?.expected?.version || 'expected'}</Pill>
-              <span className="text-slate-400 self-center">→</span>
-              <Pill variant="warn">{drift?.detected?.version || 'detected'}</Pill>
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="table-base">
-              <thead>
-                <tr>
-                  <th className="w-1/3">EXPECTED · {drift?.expected?.version || '—'}</th>
-                  <th className="w-1/3">DETECTED · {drift?.detected?.version || '—'}</th>
-                  <th>CHANGE</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => {
-                  const pill = CHANGE_PILL[r.change]
-                  const expCell = (
-                    <code className={`font-mono text-sm ${r.change === 'removed' ? 'text-bad line-through' : r.change === 'renamed' ? 'text-warn' : r.change === 'type_changed' ? 'text-warn' : 'text-ink'}`}>
-                      {r.name}{r.expType && r.expType !== 'any' ? `: ${r.expType}` : ''}
-                    </code>
-                  )
-                  const detName = r.change === 'renamed' ? r.paired : r.name
-                  const detCell = r.change === 'removed' ? (
-                    <span className="text-slate-300">—</span>
-                  ) : (
-                    <code className={`font-mono text-sm ${r.change === 'added' ? 'text-ok' : r.change === 'renamed' ? 'text-warn' : r.change === 'type_changed' ? 'text-warn' : 'text-ink'}`}>
-                      {detName}{r.detType && r.detType !== 'any' ? `: ${r.detType}` : ''}
-                    </code>
-                  )
-                  return (
-                    <tr key={`${r.name}-${i}`} className={r.change !== 'same' ? 'bg-amber-50/40' : ''}>
-                      <td>{expCell}</td>
-                      <td>{detCell}</td>
-                      <td>
-                        {pill
-                          ? <Pill variant={pill.variant}>{r.change === 'renamed' ? `${r.name} → ${r.paired}` : pill.label}</Pill>
-                          : <span className="text-xs text-slate-400">unchanged</span>}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="px-5 py-3 border-t border-slate-100 text-xs text-slate-500">
-            {drift?.change ? `Change detected ${formatTime(drift.change.detectedAt)} · ${drift.change.changeType}` : 'No recorded change event'}
-            {drift?.mappingFixes?.length ? ` · mapping fix: ${drift.mappingFixes[0].fix_code}` : ''}
-          </div>
-        </section>
+      {notice && <p className="text-sm text-brand mb-4" role="status">{notice}</p>}
 
-        {/* Right column */}
-        <div className="space-y-6">
-          {/* Probable root cause */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5">
+        <div className="space-y-5">
+          {/* Contract diff */}
+          {drift && (
+            <section className="card">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="font-bold text-ink">Contract change</h2>
+                {drift.change && (
+                  <span className="text-xs text-slate-500">
+                    {drift.change.changeType} · detected {formatTime(drift.change.detectedAt)}
+                  </span>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs uppercase tracking-wider text-slate-500">
+                      <th className="py-2 pr-3">Field</th>
+                      <th className="py-2 pr-3">Expected</th>
+                      <th className="py-2 pr-3">Observed</th>
+                      <th className="py-2">Change</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => {
+                      const pill = CHANGE_PILL[r.change]
+                      return (
+                        <tr key={`${r.name}-${r.change}`} className="border-t border-slate-100">
+                          <td className="py-2 pr-3 font-mono text-xs">
+                            {r.name}
+                            {r.paired ? <span className="text-slate-400"> ← {r.paired}</span> : null}
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">{r.expType || '—'}</td>
+                          <td className="py-2 pr-3 text-slate-600">{r.detType || '—'}</td>
+                          <td className="py-2">
+                            {pill ? <Pill variant={pill.variant}>{pill.label || r.change}</Pill> : <span className="text-slate-400">unchanged</span>}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* Diagnosis */}
           <section className="card">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center justify-between mb-2">
               <h2 className="font-bold text-ink">Probable Root Cause</h2>
               <Pill variant="ai">AI · LLM + RAG</Pill>
             </div>
@@ -342,110 +297,96 @@ export default function DiffApproval() {
               )}
             </div>
           </section>
+        </div>
 
-          {/* Suggested recovery actions */}
+        <div className="space-y-5">
+          {/* Suggested fix — read-only */}
           <section className="card">
-            <h2 className="font-bold text-ink mb-1">Suggested recovery actions</h2>
-            <p className="text-xs text-slate-500 mb-4">Choose one — Setu proposes, you approve, post-check verifies.</p>
-            <div className="space-y-3">
-              {suggestions.map((s) => (
-                <button
-                  key={s.key}
-                  className="w-full text-left rounded-xl border border-slate-200 p-4 hover:border-brand hover:bg-brand/5 transition-colors"
-                  onClick={() => { setConfirming(s); setPhase('idle'); setPhaseMsg(null) }}
-                >
-                  <span className="text-sm font-semibold text-ink">{s.title}</span>
-                  <span className="block text-xs text-slate-500 mt-1 font-mono">{s.detail}</span>
-                  {s.rag ? (
-                    <span className="inline-block mt-2 pill-neutral">
-                      {s.synthetic
-                        ? `Synthetic demo fixture · ${s.evidenceCount} retrieved · requires approval`
-                        : `RAG · ${s.evidenceCount} verified fix${s.evidenceCount === 1 ? '' : 'es'} · requires approval`}
-                    </span>
-                  ) : (
-                    <span className="inline-block mt-2 pill-neutral">Dry-run first · post-check enabled</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* History link */}
-          <section className="card flex items-center justify-between">
-            <div>
-              <p className="text-sm font-semibold text-ink">Rollback points</p>
-              <p className="text-xs text-slate-500">Schema snapshots live in History &amp; Reports</p>
-            </div>
-            <button className="btn-secondary text-sm" onClick={() => navigate('/history')}>Open →</button>
-          </section>
-        </div>
-      </div>
-
-      {/* Space so the fixed action bar never covers the last cards */}
-      <div className="h-24" aria-hidden="true" />
-
-      {/* Bottom action bar */}
-      <div className="fixed bottom-4 left-64 right-0 z-40 px-4">
-        <div className="max-w-5xl mx-auto bg-surface border border-slate-200 rounded-xl shadow-lg px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <span className="text-sm font-semibold text-ink flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-brand" aria-hidden="true" />
-            {incident.title}
-          </span>
-          <div className="flex gap-2">
-            <button className="btn-secondary text-sm" onClick={reject}>Reject proposal</button>
-            <button className="btn-primary text-sm" onClick={() => setConfirming(suggestions[0])}>
-              Review &amp; approve…
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Confirm overlay */}
-      <Overlay isOpen={!!confirming} onClose={() => phase !== 'running' && setConfirming(null)}>
-        {confirming && (
-          <div className="pb-2">
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <Pill variant="warn">Approval required</Pill>
-                <h2 className="text-xl font-bold text-ink mt-3">{confirming.title}</h2>
-                <p className="text-sm text-slate-500 mt-1 font-mono">{confirming.detail}</p>
-              </div>
-              <button className="btn-secondary !p-2" onClick={() => setConfirming(null)} aria-label="Close">✕</button>
-            </div>
-
-            <div className="flex flex-wrap gap-2 mt-4">
-              <Pill variant="neutral">Dry-run first</Pill>
-              <Pill variant="neutral">Post-check enabled</Pill>
-              <Pill variant="neutral">Config change only</Pill>
-            </div>
-
-            <p className="text-sm text-slate-600 mt-4">
-              Setu executes this config action only after your approval, then runs a post-check probe to verify
-              recovery. Every step is written to the audit trail.
-            </p>
-
-            {phaseMsg && (
-              <p className={`text-sm mt-4 ${phase === 'done' ? 'text-ok' : 'text-bad'}`} role="alert">
-                {phaseMsg}
-              </p>
-            )}
-
-            <div className="grid grid-cols-2 gap-3 mt-6">
-              <button
-                className="btn-secondary w-full"
-                onClick={() => (phase === 'done' ? (setConfirming(null), navigate('/history')) : setConfirming(null))}
-              >
-                {phase === 'done' ? 'View History' : 'Cancel'}
-              </button>
-              {phase !== 'done' && (
-                <button className="btn-primary w-full" onClick={execute} disabled={phase === 'running'}>
-                  {phase === 'running' ? 'Approving…' : 'Approve & Apply'}
-                </button>
+            <div className="flex items-start justify-between gap-3 mb-1">
+              <h2 className="font-bold text-ink">Suggested fix</h2>
+              {suggestion && (
+                <Pill variant={suggestion.source === 'rules' ? 'neutral' : 'ai'}>
+                  {suggestion.source === 'llm' ? 'LLM' : suggestion.source === 'rag' ? 'RAG' : 'Rules'}
+                </Pill>
               )}
             </div>
-          </div>
-        )}
-      </Overlay>
+            <p className="text-xs text-slate-500 mb-4">
+              A starting point for the team that owns the upstream — Setu cannot apply it.
+            </p>
+
+            {!suggestion ? (
+              <button className="btn-primary w-full" onClick={() => suggest(false)} disabled={busy}>
+                {busy ? 'Generating…' : 'Suggest a fix'}
+              </button>
+            ) : (
+              <>
+                <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{KIND_LABEL[suggestion.kind] || suggestion.kind}</p>
+                <h3 className="text-base font-semibold text-ink mt-1">{suggestion.title}</h3>
+                <p className="text-sm text-slate-600 mt-2 leading-relaxed">{suggestion.summary}</p>
+
+                {suggestion.detail?.mappings?.length > 0 && (
+                  <div className="mt-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Field mappings</p>
+                    <ul className="space-y-1">
+                      {suggestion.detail.mappings.map((m) => (
+                        <li key={`${m.source_path}-${m.target_path}`} className="font-mono text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded px-2 py-1">
+                          {m.source_path} → {m.target_path} ({m.operation})
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {suggestion.detail?.steps?.length > 0 && (
+                  <div className="mt-4">
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Steps</p>
+                    <ol className="list-decimal list-inside space-y-1 text-sm text-slate-600">
+                      {suggestion.detail.steps.map((step, i) => <li key={i}>{step}</li>)}
+                    </ol>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 mt-4 text-xs text-slate-500">
+                  {suggestion.confidence != null && (
+                    <span className="pill-neutral">Confidence {Math.round(suggestion.confidence * 100)}%</span>
+                  )}
+                  {suggestion.model && <span className="pill-neutral">{suggestion.model}</span>}
+                  <span>Generated {formatTime(suggestion.generatedAt)}</span>
+                </div>
+
+                <p className="text-xs text-slate-400 mt-3 border-t border-slate-100 pt-3">
+                  Suggested only — Setu cannot read or modify the upstream codebase.
+                </p>
+
+                <button className="btn-secondary w-full mt-3" onClick={() => suggest(true)} disabled={busy}>
+                  {busy ? 'Regenerating…' : 'Regenerate suggestion'}
+                </button>
+              </>
+            )}
+          </section>
+
+          {/* Contract versions (read-only) */}
+          {drift?.expected && (
+            <section className="card">
+              <h2 className="font-bold text-ink mb-2">Contract versions</h2>
+              <p className="text-xs text-slate-500 mb-3">Reference only — Setu does not switch or roll these back.</p>
+              <div className="space-y-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs">{drift.expected.version || 'expected'}</span>
+                  <Pill variant="ok">expected</Pill>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs">{drift.detected?.version || 'detected'}</span>
+                  <Pill variant="warn">detected</Pill>
+                </div>
+              </div>
+              <button className="btn-secondary w-full mt-3 text-xs" onClick={() => navigate('/history')}>
+                Open history →
+              </button>
+            </section>
+          )}
+        </div>
+      </div>
     </AppLayout>
   )
 }

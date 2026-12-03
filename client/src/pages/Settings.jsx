@@ -13,7 +13,7 @@ const TABS = [
   { key: 'danger', label: 'Danger Zone' },
 ]
 
-const WRITABLE = ['latencyThresholdMs', 'consecutiveSlow', 'maxRecoveryPerHour', 'probeIntervalDefault', 'ragEnabled']
+const WRITABLE = ['latencyThresholdMs', 'consecutiveSlow', 'probeIntervalDefault', 'ragEnabled']
 const INTERVALS = [
   { value: 30, label: '30s' },
   { value: 60, label: '60s' },
@@ -196,7 +196,7 @@ export default function Settings() {
             <div>
               <p className="text-xs font-semibold tracking-wide text-muted uppercase">Workspace preferences</p>
               <h1 className="text-2xl font-bold tracking-tight text-ink mt-1">Platform &amp; Monitoring Settings</h1>
-              <p className="text-sm text-muted mt-1">Configure telemetry threshold rules, recovery safety controls, and view the LLM &amp; RAG engine.</p>
+              <p className="text-sm text-muted mt-1">Configure telemetry threshold rules, review what Setu is allowed to do, and view the LLM &amp; RAG engine.</p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button type="button" className="btn-secondary" onClick={() => navigate('/dashboard')}>Discard</button>
@@ -315,18 +315,24 @@ export default function Settings() {
         )}
 
         {tab === 'safety' && (
-          <Card title="Recovery Safety" subtitle="Constraints enforced before any recovery action runs">
+          <Card title="Scope & Safety" subtitle="What Setu does — and what it deliberately does not do">
             <div className="space-y-3">
-              <LockedRow title="Require human approval" description="Every recovery action waits for an approval. Never bypassed." />
-              <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4">
-                <div>
-                  <p className="text-sm font-semibold text-ink">Max recovery actions per hour</p>
-                  <p className="text-xs text-muted mt-1">Further actions are blocked until the window resets.</p>
-                </div>
-                <div className="w-48"><Stepper value={draft.maxRecoveryPerHour} onChange={(v) => set('maxRecoveryPerHour', v)} min={1} max={20} label="max recovery actions per hour" unit="per hour" /></div>
-              </div>
-              <LockedRow title="Dry-run by default" description="Actions are simulated before they are applied." />
-              <LockedRow title="Mandatory post-check" description="A probe verifies every executed action." />
+              <LockedRow
+                title="Read-only on the upstream"
+                description="Setu never writes to the APIs it monitors. It observes responses and records what it sees."
+              />
+              <LockedRow
+                title="Suggestions are advisory"
+                description="Fixes are advice for the team that owns the upstream service. Nothing is applied from Setu."
+              />
+              <LockedRow
+                title="No rollback"
+                description="Setu cannot restore a previous contract upstream, so it offers no rollback control."
+              />
+              <LockedRow
+                title="Humans resolve incidents"
+                description="An incident is closed when a person marks it resolved, after the upstream fix lands."
+              />
             </div>
           </Card>
         )}
@@ -336,7 +342,7 @@ export default function Settings() {
             <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-5 border border-bad/20 rounded-xl p-5 bg-bad/5">
               <div>
                 <h3 className="text-sm font-bold text-ink mb-1">Clear incident history &amp; RAG index</h3>
-                <p className="text-sm text-muted">Deletes all incidents, recovery records and stored embeddings.</p>
+                <p className="text-sm text-muted">Deletes all incidents, events and stored embeddings.</p>
                 {dangerNote && <p className="text-sm text-bad mt-2" role="status">Disabled during the demo period.</p>}
               </div>
               <button type="button" className="bg-surface text-bad border border-bad rounded-lg px-4 py-2 font-medium hover:bg-bad/5 whitespace-nowrap" onClick={() => setDangerNote(true)}>

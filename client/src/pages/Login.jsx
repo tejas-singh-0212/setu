@@ -49,13 +49,13 @@ export default function Login() {
             Reliable systems.<br />Automated maintenance.
           </h2>
           <p className="mt-4 text-white/80 max-w-md">
-            Monitor websites &amp; REST APIs, catch failures early, recover safely — with a complete incident history.
+            Monitor websites &amp; REST APIs, catch failures early, and get a clear suggested fix — with a complete incident history.
           </p>
           <ul className="mt-8 space-y-3 text-sm text-white/90">
             {[
               'Live probes, anomaly detection & dependency health',
               'LLM diagnosis with RAG over past incidents',
-              'Approval-gated recovery with post-checks',
+              'Suggested fixes for every incident, stored with the history',
             ].map((t) => (
               <li key={t} className="flex items-center gap-3">
                 <span className="w-5 h-5 rounded-full bg-white/15 flex items-center justify-center shrink-0" aria-hidden="true">
