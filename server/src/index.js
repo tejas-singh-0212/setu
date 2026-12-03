@@ -99,12 +99,17 @@ if (fs.existsSync(clientDist)) {
 app.use(errorHandler)
 
 // ---------- Start server ----------
-app.listen(PORT, () => {
-  console.log(`Setu server listening on http://localhost:${PORT}`)
-  if (fs.existsSync(clientDist)) console.log(`Serving built client from client/dist`)
-})
+// Vercel runs the exported app itself and owns the port: a second listener on
+// PORT collides with the runtime and takes the function down. Everywhere else
+// (local dev, a VM, a container) the server listens on PORT as usual.
+module.exports = app
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Setu server listening on http://localhost:${PORT}`)
+    if (fs.existsSync(clientDist)) console.log(`Serving built client from client/dist`)
+  })
+}
 
 // Initialize probe scheduler (per-monitor timers + scheduled hooks)
 require('./services/probeScheduler').init()
-
-module.exports = app
