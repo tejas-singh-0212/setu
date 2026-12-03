@@ -39,7 +39,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       query(
         `SELECT COUNT(*)::int AS n FROM incident i
          JOIN monitor m ON m.id = i.monitor_id
-         WHERE m.user_id = $1 AND i.status NOT IN ('resolved', 'failed')`,
+         WHERE m.user_id = $1 AND i.status <> 'resolved'`,
         [userId]
       ),
       query(
@@ -69,7 +69,7 @@ router.get('/', requireAuth, async (req, res, next) => {
                 m.id AS monitor_id, m.name AS monitor_name
          FROM incident i
          JOIN monitor m ON m.id = i.monitor_id
-         WHERE m.user_id = $1 AND i.status NOT IN ('resolved', 'failed')
+         WHERE m.user_id = $1 AND i.status <> 'resolved'
          ORDER BY i.opened_at DESC
          LIMIT 5`,
         [userId]
@@ -107,11 +107,12 @@ router.get('/', requireAuth, async (req, res, next) => {
       kind: 'incident',
     }))
 
+    // A resolved incident is a human's decision, not something Setu executed.
     const resolved = resolvedRes.rows[0]
     if (resolved) {
       openFeed.push({
         id: resolved.id,
-        title: `Recovery applied & verified on ${resolved.monitor_name}`,
+        title: `Marked resolved on ${resolved.monitor_name}`,
         type: resolved.type,
         severity: 'ok',
         status: 'resolved',

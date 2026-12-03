@@ -18,10 +18,41 @@ DO $$ BEGIN
     CREATE TYPE monitor_status AS ENUM ('active', 'paused');
   END IF;
 END $$;
+-- Incident lifecycle: open → diagnosing → resolved (a human closes it).
+-- There is no "recovering" and no "failed": Setu never executes a fix, so an
+-- incident cannot be in recovery or have failed to recover.
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'incident_status') THEN
-    CREATE TYPE incident_status AS ENUM ('open', 'diagnosing', 'recovering', 'resolved', 'failed');
+    CREATE TYPE incident_status AS ENUM ('open', 'diagnosing', 'resolved');
   END IF;
+END $$;
+-- Older databases still carry the recovery-era values. Remap them and swap the
+-- enum in place (idempotent: once migrated, the guard is false and this is a no-op).
+DO $$
+BEGIN
+  IF to_regclass('public.Incident') IS NULL THEN
+    RETURN; -- fresh database: the type above is already correct
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+    WHERE t.typname = 'incident_status' AND e.enumlabel IN ('recovering', 'failed')
+  ) THEN
+    RETURN; -- already migrated
+  END IF;
+
+  -- 'recovering' meant "diagnosed, fix outstanding" → diagnosing.
+  -- 'failed' meant "the recovery attempt failed" → the problem is still open.
+  ALTER TABLE Incident ALTER COLUMN status DROP DEFAULT;
+  ALTER TABLE Incident ALTER COLUMN status TYPE TEXT
+    USING (CASE status::text
+             WHEN 'recovering' THEN 'diagnosing'
+             WHEN 'failed' THEN 'open'
+             ELSE status::text
+           END);
+  DROP TYPE incident_status;
+  CREATE TYPE incident_status AS ENUM ('open', 'diagnosing', 'resolved');
+  ALTER TABLE Incident ALTER COLUMN status TYPE incident_status USING status::incident_status;
+  ALTER TABLE Incident ALTER COLUMN status SET DEFAULT 'open';
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'change_type') THEN
@@ -64,12 +95,15 @@ CREATE TABLE IF NOT EXISTS Monitor (
   interval_sec INTEGER DEFAULT 60,
   timeout_ms INTEGER DEFAULT 5000,
   retries INTEGER DEFAULT 0,
-  cache_enabled BOOLEAN DEFAULT false,
   status monitor_status DEFAULT 'active',
   health_score INTEGER DEFAULT 100,
   last_probed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+-- Response caching was never used by the prober, and caching a response would
+-- hide exactly the latency and schema drift Setu exists to detect. The column
+-- is gone; `retries` is real and used by services/probes.js.
+ALTER TABLE Monitor DROP COLUMN IF EXISTS cache_enabled;
 
 CREATE TABLE IF NOT EXISTS Probe (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,8 +115,11 @@ CREATE TABLE IF NOT EXISTS Probe (
   schema_ok BOOLEAN DEFAULT true,
   error TEXT,
   dns_ok BOOLEAN DEFAULT true,
-  ssl_days_left INTEGER
+  ssl_days_left INTEGER,
+  attempts INTEGER DEFAULT 1
 );
+-- How many tries the prober needed (1 = first attempt succeeded).
+ALTER TABLE Probe ADD COLUMN IF NOT EXISTS attempts INTEGER DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_probe_monitor_at ON Probe (monitor_id, at DESC);
 CREATE INDEX IF NOT EXISTS idx_probe_at ON Probe (at DESC);
 
@@ -229,19 +266,18 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO Setting (key, value, user_id) VALUES
   ('latencyThresholdMs', '1000'::jsonb, '00000000-0000-0000-0000-000000000001'),
   ('consecutiveSlow', '3'::jsonb, '00000000-0000-0000-0000-000000000001'),
-  ('maxRecoveryPerHour', '3'::jsonb, '00000000-0000-0000-0000-000000000001'),
-  ('requireApproval', 'true'::jsonb, '00000000-0000-0000-0000-000000000001'),
-  ('dryRunDefault', 'true'::jsonb, '00000000-0000-0000-0000-000000000001'),
   ('probeIntervalDefault', '60'::jsonb, '00000000-0000-0000-0000-000000000001'),
   ('ragEnabled', 'true'::jsonb, '00000000-0000-0000-0000-000000000001')
 ON CONFLICT (key, user_id) DO NOTHING;
+-- Recovery-era keys: there is no recovery to cap, approve or dry-run.
+DELETE FROM Setting WHERE key IN ('maxRecoveryPerHour', 'requireApproval', 'dryRunDefault');
 
 -- 4 monitors (context.md §5.3 / §7)
-INSERT INTO Monitor (id, user_id, name, type, url, method, interval_sec, timeout_ms, retries, cache_enabled, status, health_score, last_probed_at) VALUES
-  ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'REST Countries API', 'api', 'https://restcountries.com/v3.1/all?fields=name,capital,currencies,region,population,area,flag', 'GET', 60, 5000, 0, false, 'active', 71, NOW() - INTERVAL '18 seconds'),
-  ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000001', 'JSONPlaceholder', 'api', 'https://jsonplaceholder.typicode.com', 'GET', 60, 5000, 0, false, 'active', 82, NOW() - INTERVAL '34 seconds'),
-  ('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000001', 'Open-Meteo Site', 'website', 'https://open-meteo.com', 'GET', 300, 5000, 0, false, 'active', 99, NOW() - INTERVAL '12 seconds'),
-  ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000001', 'Wikipedia', 'website', 'https://www.wikipedia.org', 'GET', 300, 5000, 0, false, 'active', 98, NOW() - INTERVAL '9 seconds')
+INSERT INTO Monitor (id, user_id, name, type, url, method, interval_sec, timeout_ms, retries, status, health_score, last_probed_at) VALUES
+  ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', 'REST Countries API', 'api', 'https://restcountries.com/v3.1/all?fields=name,capital,currencies,region,population,area,flag', 'GET', 60, 5000, 0, 'active', 71, NOW() - INTERVAL '18 seconds'),
+  ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000001', 'JSONPlaceholder', 'api', 'https://jsonplaceholder.typicode.com', 'GET', 60, 5000, 0, 'active', 82, NOW() - INTERVAL '34 seconds'),
+  ('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000001', 'Open-Meteo Site', 'website', 'https://open-meteo.com', 'GET', 300, 5000, 0, 'active', 99, NOW() - INTERVAL '12 seconds'),
+  ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000001', 'Wikipedia', 'website', 'https://www.wikipedia.org', 'GET', 300, 5000, 0, 'active', 98, NOW() - INTERVAL '9 seconds')
 ON CONFLICT (id) DO NOTHING;
 
 -- Probes: 100 per monitor over the last 24h, deterministic ids (re-runnable).
@@ -301,8 +337,8 @@ INSERT INTO Incident (id, monitor_id, type, severity, title, probable_cause, sta
   ('00000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-000000000003', 'latency', 'medium',
    'High latency on JSONPlaceholder',
    '3 consecutive calls >1000ms',
-   'recovering',
-   '{"summary":"Third-party slowness — JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold. Retry with backoff recovered 3 of 5 similar incidents (RAG ×5).","confidence":0.9,"ragUsed":5,"llm":true,"rules":{"type":"latency","rule":"Third-party slowness or payload growth — repeated calls exceeded the latency threshold."}}'::jsonb,
+   'diagnosing',
+   '{"summary":"Third-party slowness — JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold. Retry with backoff was the suggested fix in 3 of 5 similar past incidents (RAG ×5).","confidence":0.9,"ragUsed":5,"llm":true,"rules":{"type":"latency","rule":"Third-party slowness or payload growth — repeated calls exceeded the latency threshold."}}'::jsonb,
    NOW() - INTERVAL '1 hour', NULL),
   ('00000000-0000-0000-0000-000000000008', '00000000-0000-0000-0000-000000000002', 'dependency', 'low',
    'SSL certificate expiring on REST Countries API',
@@ -318,9 +354,24 @@ INSERT INTO Incident (id, monitor_id, type, severity, title, probable_cause, sta
    NOW() - INTERVAL '30 hours', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes')
 ON CONFLICT (id) DO NOTHING;
 
+-- Existing databases: the seeded latency diagnosis used recovery-era wording.
+-- Rewrite it in place (only while the old sentence is still there).
+UPDATE Incident
+SET diagnosis = jsonb_set(diagnosis, '{summary}', to_jsonb(
+  'Third-party slowness — JSONPlaceholder returned 1,480ms on 3 consecutive calls, above the 1,000ms threshold. Retry with backoff was the suggested fix in 3 of 5 similar past incidents (RAG ×5).'::text))
+WHERE id = '00000000-0000-0000-0000-000000000007'
+  AND diagnosis->>'summary' LIKE '%Retry with backoff recovered%';
+-- Same for the resolved error incident: nothing was executed, the burst cleared
+-- upstream and a human closed it.
+UPDATE Incident
+SET diagnosis = jsonb_set(diagnosis, '{summary}', to_jsonb(
+  'Upstream 5xx burst (7 requests/5min) on open-meteo.com; the burst cleared on its own and the incident was closed after review.'::text))
+WHERE id = '00000000-0000-0000-0000-000000000009'
+  AND diagnosis->>'summary' LIKE '%recovered by retry policy%';
+
 -- Incident events
 INSERT INTO IncidentEvent (id, incident_id, at, kind, actor, payload) VALUES
-  ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'detected', 'system', '{"source":"schema-diff"}'::jsonb),
+  ('00000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'detected', 'system', '{"source":"schema-diff","changeId":"00000000-0000-0000-0000-000000000033","changes":[{"changeType":"renamed","field":"capital","to":"capital_city","fromType":"string","toType":"string"},{"changeType":"removed","field":"flag","fromType":"string"},{"changeType":"type_changed","field":"population","fromType":"number","toType":"string"}]}'::jsonb),
   ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000006', NOW() - INTERVAL '2 minutes', 'diagnosis', 'llm', '{"confidence":0.94,"ragUsed":8,"llm":true}'::jsonb),
   ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '1 hour', 'detected', 'system', '{"source":"probe"}'::jsonb),
   ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-000000000007', NOW() - INTERVAL '58 minutes', 'diagnosis', 'llm', '{"confidence":0.9,"ragUsed":5,"llm":true}'::jsonb),
@@ -329,6 +380,14 @@ INSERT INTO IncidentEvent (id, incident_id, at, kind, actor, payload) VALUES
   ('00000000-0000-0000-0000-000000000016', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4 minutes', 'suggested', 'system', '{"kind":"retry","source":"rules"}'::jsonb),
   ('00000000-0000-0000-0000-000000000017', '00000000-0000-0000-0000-000000000009', NOW() - INTERVAL '30 hours' + INTERVAL '4.2 minutes', 'resolved', 'system', '{"by":"user"}'::jsonb)
 ON CONFLICT (id) DO NOTHING;
+
+-- Existing databases: the seeded drift event predates the recorded change
+-- list. Add it so the incident points at its own ChangeEvent (the same shape
+-- the schema-diff hook writes) instead of "the latest change on the monitor".
+UPDATE IncidentEvent
+SET payload = '{"source":"schema-diff","changeId":"00000000-0000-0000-0000-000000000033","changes":[{"changeType":"renamed","field":"capital","to":"capital_city","fromType":"string","toType":"string"},{"changeType":"removed","field":"flag","fromType":"string"},{"changeType":"type_changed","field":"population","fromType":"number","toType":"string"}]}'::jsonb
+WHERE id = '00000000-0000-0000-0000-000000000010'
+  AND NOT (payload ? 'changeId');
 
 -- Dependency checks (restcountries.com SSL expires in 12 days — §5.8)
 INSERT INTO DependencyCheck (id, monitor_id, at, dns_ok, ssl_issuer, ssl_expires_at, ssl_days_left, upstream_hosts, rate_limited) VALUES
@@ -342,6 +401,13 @@ ON CONFLICT (id) DO NOTHING;
 -- cards from that account's own monitors/incidents/dependency checks on
 -- first list (services/recommendations.js → buildFor), so no two accounts
 -- share the same set.
+-- Older databases still hold the three rows the previous seed inserted (old
+-- wording, old action shape). Drop them so the service rebuilds the account's
+-- cards in the current shape.
+DELETE FROM Recommendation
+  WHERE id IN ('00000000-0000-0000-0000-000000000023',
+               '00000000-0000-0000-0000-000000000024',
+               '00000000-0000-0000-0000-000000000025');
 
 -- Schema versions + change + mapping fix (REST Countries drift story)
 -- schema_json uses typed objects so the diff screen can show type changes.
@@ -349,8 +415,12 @@ INSERT INTO SchemaVersion (id, monitor_id, version, schema_json, status, created
   ('00000000-0000-0000-0000-000000000031', '00000000-0000-0000-0000-000000000002', 'v1.1',
    '{"fields":{"name":"string","capital":"string","currencies":"object","region":"string","population":"number","area":"number","flag":"string"}}'::jsonb, 'expected', NOW() - INTERVAL '3 days'),
   ('00000000-0000-0000-0000-000000000032', '00000000-0000-0000-0000-000000000002', 'v1.2',
-   '{"fields":{"name":"string","capital_city":"string","currencies":"object","region":"string","population":"string","area":"number"}}'::jsonb, 'superseded', NOW() - INTERVAL '2 minutes')
+   '{"fields":{"name":"string","capital_city":"string","currencies":"object","region":"string","population":"string","area":"number"}}'::jsonb, 'detected', NOW() - INTERVAL '2 minutes')
 ON CONFLICT (id) DO NOTHING;
+-- Existing databases seeded this snapshot as 'superseded'. No code writes that
+-- status: the schema-diff hook records an observed contract as 'detected'.
+UPDATE SchemaVersion SET status = 'detected'
+  WHERE id = '00000000-0000-0000-0000-000000000032' AND status = 'superseded';
 
 INSERT INTO ChangeEvent (id, monitor_id, old_schema_id, new_schema_id, change_type, detected_at, status) VALUES
   ('00000000-0000-0000-0000-000000000033', '00000000-0000-0000-0000-000000000002',
@@ -366,8 +436,12 @@ WHERE id = '00000000-0000-0000-0000-000000000006'
 -- Audit trail (resolved incident)
 INSERT INTO AuditLog (id, entity_type, entity_id, action, actor, payload, user_id) VALUES
   ('00000000-0000-0000-0000-000000000030', 'incident', '00000000-0000-0000-0000-000000000009', 'note', 'system',
-   '{"message":"Error incident resolved via retry policy"}'::jsonb, '00000000-0000-0000-0000-000000000001')
+   '{"message":"Error incident marked resolved after review"}'::jsonb, '00000000-0000-0000-0000-000000000001')
 ON CONFLICT (id) DO NOTHING;
+-- Existing databases: the old note implied Setu applied a retry policy. It did not.
+UPDATE AuditLog SET payload = '{"message":"Error incident marked resolved after review"}'::jsonb
+  WHERE id = '00000000-0000-0000-0000-000000000030'
+    AND payload->>'message' = 'Error incident resolved via retry policy';
 
 SELECT 'Setu schema + seed complete' AS result;
 
@@ -401,8 +475,35 @@ END $$;
 UPDATE IncidentEvent SET kind = 'resolved', payload = '{"by":"user"}'::jsonb
   WHERE kind = 'postcheck'
     AND incident_id IN (SELECT id FROM Incident WHERE status = 'resolved');
-UPDATE IncidentEvent SET kind = 'suggested', payload = '{"kind":"retry","source":"rules"}'::jsonb
-  WHERE kind = 'executed';
+-- 'proposed' and 'executed' both meant "a fix exists for this incident" — that
+-- is a suggestion. Keep the action kind the old row named (timeout, retry, ...).
+UPDATE IncidentEvent SET kind = 'suggested',
+  payload = jsonb_build_object('kind', COALESCE(payload->>'kind', 'retry'), 'source', COALESCE(payload->>'source', 'rules'))
+  WHERE kind IN ('proposed', 'executed');
+-- 'approved' meant a human clicked approve on a fix Setu could not execute.
+-- Nothing is approved any more, so the review is kept as a note.
+UPDATE IncidentEvent SET kind = 'note',
+  payload = jsonb_build_object('message', 'Suggested fix reviewed by a human — nothing was executed')
+  WHERE kind = 'approved';
+-- Legacy audit rows: the retired flow logged recovery.propose / recovery.execute
+-- against a recovery_action that no longer exists. Re-file them under the
+-- entities they really describe, in the current <entity>.<verb> vocabulary.
+-- (The execute rows are truthful: the flow only ever changed Setu's own probe
+-- settings — a timeout here — never anything upstream.)
+UPDATE AuditLog SET
+  entity_type = 'incident',
+  entity_id = (payload->>'incidentId')::uuid,
+  action = 'incident.suggest',
+  payload = jsonb_build_object('kind', COALESCE(payload->>'kind', 'manual'), 'source', 'rules')
+  WHERE action = 'recovery.propose'
+    AND payload->>'incidentId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+UPDATE AuditLog SET
+  entity_type = 'monitor',
+  entity_id = (payload->'payload'->>'monitorId')::uuid,
+  action = 'monitor.update',
+  payload = jsonb_build_object('changes', COALESCE(payload->'payload', '{}'::jsonb) - 'monitorId', 'source', 'legacy-recovery-flow')
+  WHERE action = 'recovery.execute'
+    AND payload->'payload'->>'monitorId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 UPDATE Incident SET closed_at = opened_at + INTERVAL '1 hour'
   WHERE status = 'resolved' AND closed_at IS NULL;
 -- Setu cannot read or modify the upstream codebase, so nothing it suggests can

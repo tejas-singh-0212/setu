@@ -25,12 +25,41 @@ function fieldsOf(schema) {
 }
 
 // Row model for the side-by-side table.
-// Pairs removed→added names (capital → capital_city) so each rename is one row.
-function buildRows(expectedSchema, detectedSchema) {
+// When the server recorded its own classification (drift.changes — the list
+// that opened the incident) that is the authority, so the table can never
+// disagree with the diagnosis. The name-similarity pairing below is only a
+// fallback for older incidents that were stored without a change list.
+function buildRows(expectedSchema, detectedSchema, changes) {
   const exp = fieldsOf(expectedSchema)
   const det = fieldsOf(detectedSchema)
   const expNames = Object.keys(exp)
   const detNames = Object.keys(det)
+
+  if (Array.isArray(changes) && changes.length) {
+    const renamedTo = {} // expectedName → detectedName
+    for (const c of changes) {
+      if (c?.changeType === 'renamed' && c.field && c.to) renamedTo[c.field] = c.to
+    }
+    const rows = []
+    for (const n of expNames) {
+      if (n in det) {
+        const changed = exp[n] !== 'any' && det[n] !== 'any' && exp[n] !== det[n]
+        rows.push({ name: n, expType: exp[n], detType: det[n], change: changed ? 'type_changed' : 'same' })
+      } else if (renamedTo[n] && renamedTo[n] in det) {
+        const target = renamedTo[n]
+        rows.push({ name: n, expType: exp[n], detType: det[target], change: 'renamed', paired: target })
+      } else {
+        rows.push({ name: n, expType: exp[n], detType: null, change: 'removed' })
+      }
+    }
+    const paired = new Set(Object.values(renamedTo))
+    for (const n of detNames) {
+      if (n in exp || paired.has(n)) continue
+      rows.push({ name: n, expType: null, detType: det[n], change: 'added' })
+    }
+    return rows
+  }
+
   const removed = expNames.filter((n) => !(n in det))
   const added = detNames.filter((n) => !(n in exp))
 
@@ -87,7 +116,6 @@ export default function IncidentDiagnosis() {
   const navigate = useNavigate()
   const { id } = useParams()
   const [detail, setDetail] = useState(null)
-  const [ragCount, setRagCount] = useState(null)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState(null)
@@ -111,10 +139,6 @@ export default function IncidentDiagnosis() {
       }
       const d = await get(`/incidents/${incidentId}`)
       setDetail(d)
-      try {
-        const llm = await get('/llm/status')
-        setRagCount(llm.ragCount)
-      } catch { /* badge stays hidden */ }
     } catch (e) {
       setError(e)
     }
@@ -188,7 +212,7 @@ export default function IncidentDiagnosis() {
 
   const { incident, monitor, drift, suggestion } = detail
   const diagnosis = incident.diagnosis
-  const rows = drift ? buildRows(drift.expected, drift.detected) : []
+  const rows = drift ? buildRows(drift.expected, drift.detected, drift.changes) : []
   const isResolved = incident.status === 'resolved'
 
   return (
@@ -292,9 +316,10 @@ export default function IncidentDiagnosis() {
               <span className="pill-neutral">
                 Confidence {diagnosis ? `${Math.round((diagnosis.confidence || 0) * 100)}%` : '—'}
               </span>
-              {ragCount != null && (
-                <span className="pill-ai">RAG: {diagnosis?.ragUsed ?? ragCount} similar incidents</span>
+              {diagnosis?.ragUsed > 0 && (
+                <span className="pill-ai">RAG: {diagnosis.ragUsed} similar incidents</span>
               )}
+              {diagnosis && !diagnosis.ragUsed && <span className="pill-neutral">rules-only</span>}
             </div>
           </section>
         </div>

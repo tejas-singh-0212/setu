@@ -21,6 +21,8 @@ const llm = require('./llm')
 // Kept small and explicit: the model is told exactly what it may propose.
 const KINDS = ['field_mapping', 'schema_update', 'retry', 'timeout', 'cache', 'interval', 'manual']
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 const SYSTEM_PROMPT = `You are an SRE assistant reviewing a production API incident for a team that owns the upstream service but whose code you cannot see.
 
 You are given the incident, and for schema drift the expected vs observed response contract.
@@ -220,8 +222,17 @@ async function suggest(incidentId, userId, { force = false } = {}) {
   if (incident.suggestion && !force) return toDto(incident.suggestion, `GET /api/incidents/${incidentId}`)
 
   // Drift context — both contracts, so the model can name real fields.
+  // Use the change this incident was opened for; a monitor can have several
+  // drift incidents over time, and "the latest change" may not be this one.
   let drift = null
   if (incident.type === 'drift') {
+    const linked = await query(
+      `SELECT payload FROM incidentevent
+       WHERE incident_id = $1 AND kind = 'detected' AND payload ? 'changeId'
+       ORDER BY at DESC LIMIT 1`,
+      [incidentId]
+    )
+    const changeId = linked.rows[0]?.payload?.changeId
     const ce = await query(
       `SELECT ce.change_type,
               old_v.schema_json AS expected_schema,
@@ -231,8 +242,9 @@ async function suggest(incidentId, userId, { force = false } = {}) {
        JOIN schemaversion old_v ON old_v.id = ce.old_schema_id
        JOIN schemaversion new_v ON new_v.id = ce.new_schema_id
        WHERE ce.monitor_id = $1
+         AND ($2::uuid IS NULL OR ce.id = $2::uuid)
        ORDER BY ce.detected_at DESC LIMIT 1`,
-      [incident.monitor_id]
+      [incident.monitor_id, typeof changeId === 'string' && UUID.test(changeId) ? changeId : null]
     )
     if (ce.rows[0]) {
       const r = ce.rows[0]

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Skeleton, EmptyState, ErrorState, Pill } from '../components'
-import { get, patch } from '../lib/api'
+import { get, patch, post } from '../lib/api'
 import { timeAgo } from '../lib/time'
 
 const FILTERS = [
@@ -18,7 +18,7 @@ const SEVERITY_PILL = { high: 'bad', medium: 'warn', low: 'warn', ok: 'ok' }
 // STATUS cell: derive from the monitor's open incidents (canonical story)
 function statusOf(row, incidents) {
   if (row.status === 'paused') return { label: 'Paused', variant: 'neutral' }
-  const mine = incidents.filter((i) => i.monitorId === row.id && i.status !== 'resolved' && i.status !== 'failed')
+  const mine = incidents.filter((i) => i.monitorId === row.id && i.status !== 'resolved')
   if (mine.some((i) => i.type === 'drift')) return { label: 'Schema Drift', variant: 'bad' }
   if (mine.some((i) => i.type === 'error')) return { label: 'Erroring', variant: 'bad' }
   if (mine.some((i) => i.type === 'latency')) return { label: 'Slow', variant: 'warn' }
@@ -47,6 +47,8 @@ export default function Dashboard() {
   const [deps, setDeps] = useState(null)
   const [error, setError] = useState(null)
   const [filter, setFilter] = useState('all')
+  const [probing, setProbing] = useState(false)
+  const [notice, setNotice] = useState(null)
 
   const load = useCallback(async () => {
     setError(null)
@@ -72,6 +74,26 @@ export default function Dashboard() {
       setMonitors((ms) => ms.map((m) => (m.id === row.id ? { ...m, status: m.status === 'active' ? 'paused' : 'active' } : m)))
     } catch (e) {
       alert(e.message)
+    }
+  }
+
+  // "Run Probe Now" probes every active monitor once, immediately.
+  const runProbesNow = async () => {
+    const active = (monitors || []).filter((m) => m.status === 'active')
+    if (!active.length || probing) return
+    setProbing(true)
+    setNotice(null)
+    try {
+      const results = await Promise.allSettled(active.map((m) => post(`/monitors/${m.id}/probe`)))
+      const failed = results.filter((r) => r.status === 'rejected').length
+      setNotice(
+        failed
+          ? `Probed ${active.length - failed} of ${active.length} monitors — ${failed} could not be reached.`
+          : `Probed ${active.length} monitor${active.length === 1 ? '' : 's'}.`
+      )
+      await load()
+    } finally {
+      setProbing(false)
     }
   }
 
@@ -107,6 +129,7 @@ export default function Dashboard() {
   const incidents = health?.recentIncidents || []
   const rows = monitors.filter((m) => filter === 'all' || m.type === filter)
   const lastProbe = monitors.map((m) => m.lastProbedAt).filter(Boolean).sort().pop()
+  const healthyCount = monitors.filter((m) => m.healthScore >= 90).length
 
   return (
     <AppLayout dataPage="dashboard">
@@ -124,9 +147,18 @@ export default function Dashboard() {
         </div>
         <div className="flex gap-2">
           <button className="btn-secondary" onClick={() => navigate('/onboarding')}>+ Add Monitor</button>
-          <button className="btn-primary" onClick={() => navigate('/states')}>Run Probe Now</button>
+          <button className="btn-primary disabled:opacity-60" onClick={runProbesNow} disabled={probing}>
+            {probing ? 'Running probes…' : 'Run Probe Now'}
+          </button>
         </div>
       </div>
+
+      {notice && (
+        <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800 flex items-center justify-between" role="status">
+          <span>✓ {notice}</span>
+          <button className="font-semibold" onClick={() => setNotice(null)}>Dismiss</button>
+        </div>
+      )}
 
       {/* Stat cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
@@ -139,7 +171,9 @@ export default function Dashboard() {
           </span>
         </StatCard>
         <StatCard label="AVG HEALTH SCORE" value={`${health?.avgHealthScore ?? 0}%`}>
-          <span className="text-ok">+2 this week</span>
+          <span className={healthyCount === monitors.length ? 'text-ok' : 'text-muted'}>
+            {healthyCount} of {monitors.length} monitors healthy
+          </span>
         </StatCard>
         <StatCard label="AVG RESPONSE TIME" value={`${health?.avgResponseTime ?? 0}ms`}>
           p99 {health?.p99ResponseTime ? `${(health.p99ResponseTime / 1000).toFixed(1)}s` : '—'}
@@ -257,7 +291,7 @@ export default function Dashboard() {
             </ul>
             <div className="px-5 py-3 border-t border-slate-100">
               <button className="text-sm text-brand font-medium hover:underline" onClick={() => navigate('/incidents')}>
-                View all incidents ({health?.openIncidents ?? incidents.length})
+                View open incidents ({health?.openIncidents ?? 0})
               </button>
             </div>
           </section>

@@ -10,7 +10,6 @@ const session = require('express-session')
 const connectPgSession = require('connect-pg-simple')(session)
 const { pool } = require('./lib/db')
 const passport = require('passport')
-const authMiddleware = require('./middleware/auth')
 const errorHandler = require('./middleware/errorHandler')
 
 const app = express()
@@ -92,12 +91,12 @@ if (fs.existsSync(clientDist)) {
 app.use(errorHandler)
 
 // ---------- Start server ----------
-const server = app.listen(PORT, () => {
+app.listen(PORT, () => {
   console.log(`Setu server listening on http://localhost:${PORT}`)
   if (fs.existsSync(clientDist)) console.log(`Serving built client from client/dist`)
 })
 
-// Initialize probe scheduler (cron jobs + scheduled hooks)
-require('./services/probeScheduler').init(server, pool)
+// Initialize probe scheduler (per-monitor timers + scheduled hooks)
+require('./services/probeScheduler').init()
 
 module.exports = app

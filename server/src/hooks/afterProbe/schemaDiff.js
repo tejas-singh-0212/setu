@@ -79,7 +79,7 @@ module.exports = {
     // Only open a new incident when none is already open for this monitor
     const openIncident = await query(
       `SELECT id FROM incident WHERE monitor_id = $1 AND type = 'drift'
-         AND status NOT IN ('resolved', 'failed') LIMIT 1`,
+         AND status <> 'resolved' LIMIT 1`,
       [monitor.id]
     )
     if (openIncident.rows.length) return

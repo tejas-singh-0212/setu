@@ -1,4 +1,10 @@
-// Probes service — uses pg pool for database operations
+// Probes service — one scheduled check of a monitor.
+//
+// A probe resolves DNS, makes the HTTP request through the SSRF-guarded client
+// (retrying transient failures with exponential backoff when the monitor asks
+// for it), reads the certificate expiry for HTTPS, records the result and
+// adjusts the monitor's health score. afterProbe hooks and anomaly detection
+// run on the stored row.
 
 const fs = require('fs')
 const path = require('path')
@@ -8,6 +14,7 @@ const dns = require('dns')
 const net = require('net')
 const tls = require('tls')
 const { safeFetch, guardedLookup } = require('../lib/netGuard')
+const { clampRetries, backoffMs, isTransientFailure, healthDelta } = require('./probeLogic')
 
 // Load afterProbe hooks (C2 contract): hooks/afterProbe/*.js
 // ctx = { monitor, probe, payload, pool }
@@ -47,30 +54,12 @@ function parsePayload(body, monitor, ok) {
   }
 }
 
-async function runProbe(monitor) {
-  const url = new URL(monitor.url)
-  const hostname = url.hostname
-  const protocol = url.protocol.replace(':', '')
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-  let statusCode, latencyMs, ok, error = '', schemaOk = true, dnsOk = true, sslDaysLeft = null
-  let responsePayload = null
-
+// One HTTP attempt. Never throws: a transport failure comes back as
+// statusCode 0 with the error message, so the retry loop can decide what to do.
+async function requestOnce(monitor) {
   const start = Date.now()
-
-  // DNS check
-  try {
-    await new Promise((resolve, reject) => {
-      dns.resolve4(hostname, (err) => {
-        if (err) reject(err)
-        else resolve()
-      })
-    })
-    dnsOk = true
-  } catch (e) {
-    dnsOk = false
-  }
-
-  // HTTP/HTTPS request
   try {
     // SSRF-safe: every hop (redirects included) is re-validated and the
     // resolved address is checked at connect time (DNS rebinding). The
@@ -81,91 +70,113 @@ async function runProbe(monitor) {
       readBody: monitor.type === 'api',
       maxBytes: MAX_PAYLOAD_BYTES,
     })
-    statusCode = response.status
-    latencyMs = response.headersAt - start
-    ok = statusCode < 400
-    responsePayload = parsePayload(response.body, monitor, ok)
-
-    // SSL days left (for HTTPS)
-    if (protocol === 'https') {
-      try {
-        await new Promise((resolve, reject) => {
-          const session = tls.connect({
-            host: hostname,
-            port: Number(url.port) || 443,
-            servername: net.isIP(hostname) ? undefined : hostname,
-            lookup: guardedLookup,
-            rejectUnauthorized: false,
-          })
-          session.on('secureConnect', () => {
-            const cert = session.getPeerCertificate()
-            if (cert && cert.valid_to) {
-              const expires = new Date(cert.valid_to)
-              const now = new Date()
-              sslDaysLeft = Math.ceil((expires - now) / (1000 * 60 * 60 * 24))
-            }
-            session.destroy()
-            resolve()
-          })
-          session.on('error', () => {
-            sslDaysLeft = 0
-            session.destroy()
-            resolve()
-          })
-          session.setTimeout(3000, () => {
-            sslDaysLeft = 0
-            session.destroy()
-            resolve()
-          })
-        })
-      } catch (e) {
-        sslDaysLeft = 0
-      }
+    return {
+      statusCode: response.status,
+      latencyMs: response.headersAt - start,
+      ok: response.status < 400,
+      body: response.body,
+      error: '',
     }
   } catch (err) {
-    latencyMs = Date.now() - start
-    statusCode = 0
-    ok = false
-    error = err.message || 'Request failed'
+    return {
+      statusCode: 0,
+      latencyMs: Date.now() - start,
+      ok: false,
+      body: null,
+      error: err.message || 'Request failed',
+    }
+  }
+}
+
+// Up to 1 + monitor.retries attempts. Only transient failures are retried, and
+// the recorded latency is that of the final attempt — backoff time never
+// inflates telemetry.
+async function requestWithRetries(monitor) {
+  const maxAttempts = 1 + clampRetries(monitor.retries)
+  let attempt
+  for (let n = 1; n <= maxAttempts; n++) {
+    attempt = await requestOnce(monitor)
+    attempt.attempts = n
+    if (n >= maxAttempts || !isTransientFailure(attempt)) break
+    await sleep(backoffMs(n))
+  }
+  return attempt
+}
+
+// Days until the certificate expires, or null when it cannot be read.
+function readSslDaysLeft(hostname, port) {
+  return new Promise((resolve) => {
+    const session = tls.connect({
+      host: hostname,
+      port,
+      servername: net.isIP(hostname) ? undefined : hostname,
+      lookup: guardedLookup,
+      rejectUnauthorized: false,
+    })
+    const done = (days) => {
+      session.destroy()
+      resolve(days)
+    }
+    session.on('secureConnect', () => {
+      const cert = session.getPeerCertificate()
+      if (!cert || !cert.valid_to) return done(null)
+      const expires = new Date(cert.valid_to)
+      if (Number.isNaN(expires.getTime())) return done(null)
+      done(Math.ceil((expires - Date.now()) / (1000 * 60 * 60 * 24)))
+    })
+    session.on('error', () => done(0))
+    session.setTimeout(3000, () => done(0))
+  })
+}
+
+async function runProbe(monitor) {
+  const url = new URL(monitor.url)
+  const hostname = url.hostname
+  const protocol = url.protocol.replace(':', '')
+
+  // DNS check
+  let dnsOk = true
+  try {
+    await new Promise((resolve, reject) => {
+      dns.resolve4(hostname, (err) => (err ? reject(err) : resolve()))
+    })
+  } catch (e) {
+    dnsOk = false
+  }
+
+  // HTTP/HTTPS request, with retries for transient failures
+  const result = await requestWithRetries(monitor)
+  const { statusCode, latencyMs, ok, error, attempts } = result
+  const responsePayload = parsePayload(result.body, monitor, ok)
+
+  // SSL days left (for HTTPS). Only meaningful once the host has answered.
+  let sslDaysLeft = null
+  if (protocol === 'https' && statusCode > 0) {
+    try {
+      sslDaysLeft = await readSslDaysLeft(hostname, Number(url.port) || 443)
+    } catch (e) {
+      sslDaysLeft = 0
+    }
   }
 
   // Create probe record
-  const result = await execute(
-    `INSERT INTO probe (monitor_id, ok, status_code, latency_ms, schema_ok, error, dns_ok, ssl_days_left)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-    [
-      monitor.id,
-      ok,
-      statusCode,
-      latencyMs,
-      schemaOk,
-      error,
-      dnsOk,
-      sslDaysLeft,
-    ]
+  const inserted = await execute(
+    `INSERT INTO probe (monitor_id, ok, status_code, latency_ms, schema_ok, error, dns_ok, ssl_days_left, attempts)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+    [monitor.id, ok, statusCode, latencyMs, true, error, dnsOk, sslDaysLeft, attempts]
   )
 
-  // Update monitor last_probed_at
+  // Stamp the probe time and move the health score in ONE statement, so two
+  // probes of the same monitor can never overwrite each other's result.
   await execute(
-    `UPDATE monitor SET last_probed_at = NOW() WHERE id = $1`,
-    [monitor.id]
+    `UPDATE monitor
+     SET last_probed_at = NOW(),
+         health_score = LEAST(100, GREATEST(0, health_score + $2))
+     WHERE id = $1`,
+    [monitor.id, healthDelta({ ok, statusCode, latencyMs })]
   )
 
-  // Update health score
-  const monitorResult = await query('SELECT health_score FROM monitor WHERE id = $1', [monitor.id])
-  const currentHealth = monitorResult.rows[0]?.health_score || 100
-
-  let newHealth = currentHealth
-  if (!ok) newHealth = Math.max(currentHealth - 5, 0)
-  if (statusCode && statusCode >= 500) newHealth = Math.max(currentHealth - 10, 0)
-  if (latencyMs && latencyMs > 1000) newHealth = Math.max(currentHealth - 3, 0)
-
-  await execute(
-    `UPDATE monitor SET health_score = $1 WHERE id = $2`,
-    [newHealth, monitor.id]
-  )
-
-  const probe = result.rows[0]
+  const probe = inserted.rows[0]
 
   // Run afterProbe hooks (C2 contract)
   // payload is the parsed response body: null for websites, failed probes and

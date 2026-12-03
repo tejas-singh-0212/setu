@@ -37,7 +37,7 @@ async function diagnose(incident) {
     rule: rule.summary,
   }
 
-  // Move to diagnosing while we work (keep resolved/failed as-is)
+  // Move to diagnosing while we work (a resolved incident stays resolved)
   if (incident.status === 'open') {
     await query(`UPDATE incident SET status = 'diagnosing' WHERE id = $1 AND status = 'open'`, [incident.id])
   }

@@ -9,6 +9,12 @@ const suggestionsSvc = require('../services/fixSuggestions')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// Filter vocabularies. These are enum columns, so an unknown value would make
+// Postgres raise "invalid input value for enum" and the request would fail with
+// a 500. Reject it as a 400 instead.
+const STATUSES = ['open', 'diagnosing', 'resolved']
+const TYPES = ['drift', 'latency', 'error', 'dependency']
+
 function toDto(r) {
   return {
     id: r.id,
@@ -33,10 +39,12 @@ router.get('/', requireAuth, async (req, res, next) => {
     const params = [req.session.userId]
 
     if (type && type !== 'all') {
+      if (!TYPES.includes(type)) return res.status(400).json({ error: 'Invalid type filter' })
       params.push(type)
       conds.push(`i.type = $${params.length}`)
     }
     if (status && status !== 'all') {
+      if (!STATUSES.includes(status)) return res.status(400).json({ error: 'Invalid status filter' })
       params.push(status)
       conds.push(`i.status = $${params.length}`)
     }
@@ -140,6 +148,10 @@ router.get('/:id', requireAuth, async (req, res, next) => {
           },
           expected: oldV.rows[0] || null,
           detected: newV.rows[0] || null,
+          // The classified changes recorded when the drift was detected, so the
+          // client shows the same rename / removed / type-changed verdicts the
+          // server reached instead of re-deriving them with its own heuristic.
+          changes: Array.isArray(detectedEvent?.payload?.changes) ? detectedEvent.payload.changes : null,
         }
 
         // Contract comparison only. The RAG pipeline's own fix suggestion is

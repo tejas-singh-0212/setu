@@ -72,7 +72,7 @@ There are **three local services** for the demo: the frontend (`:5173`), the bac
 | Layer | Choice |
 |---|---|
 | Frontend | React 18, React Router 6, Vite 5, Tailwind 3, lucide-react |
-| Backend | Node 20+, Express 4, raw `pg`, `node-cron`, Passport (Google + GitHub OAuth) |
+| Backend | Node 20+, Express 4, raw `pg`, per-monitor probe timers, Passport (Google + GitHub OAuth) |
 | Sessions | `express-session` stored in Postgres (`connect-pg-simple`) |
 | Database | PostgreSQL + pgvector (Supabase). Schema + demo seed in `setup-db.sql` |
 | Diagnosis LLM | Any OpenAI-compatible `/chat/completions` endpoint (default: OpenRouter, Llama 3.3 70B) |
@@ -181,8 +181,8 @@ Never commit `.env` files — `.gitignore` excludes them.
 ### Monitoring pipeline
 
 1. **Add a monitor** (`/onboarding`) — website or API, `GET`/`POST`, interval. The URL must be a public `http(s)` target (private, loopback and metadata addresses are rejected).
-2. **Probe scheduler** (`services/probeScheduler.js`) creates a cron job per active monitor and re-scans for new/paused monitors every 60 s.
-3. **Each probe** (`services/probes.js`) checks DNS, makes the HTTP request through the SSRF-guarded client, records latency/status, reads the certificate expiry for HTTPS, and adjusts the monitor's health score.
+2. **Probe scheduler** (`services/probeScheduler.js`) keeps one timer per active monitor (any interval from 10 s to 24 h) and re-scans every 30 s, so a new, edited, paused or deleted monitor takes effect without a restart.
+3. **Each probe** (`services/probes.js`) checks DNS, makes the HTTP request through the SSRF-guarded client, retries transient failures (5xx / network errors) with backoff up to the monitor's `retries` count, records latency/status and the number of attempts, reads the certificate expiry for HTTPS, and adjusts the monitor's health score (down on failure, back up by 1 on a clean, fast probe).
 4. **afterProbe hooks** run next — `schemaDiff` infers the JSON schema of API responses and compares it to the *expected* schema version.
 5. **Anomaly detection** (`services/anomaly.js`) opens latency or error-burst incidents using per-user thresholds from Settings.
 6. **Dependency checks** run hourly (DNS, SSL expiry, rate limiting) and open a dependency incident when a certificate expires within 14 days.
@@ -253,7 +253,7 @@ All endpoints are under `/api`, return JSON, and (except auth entry points and `
 | POST | `/auth/logout` | End session |
 | GET | `/health` | Dashboard aggregates |
 | GET / POST | `/monitors` | List / create monitors |
-| PATCH / DELETE | `/monitors/:id` | Update (name, interval, timeout, retries, cache, status) / delete |
+| PATCH / DELETE | `/monitors/:id` | Update (name, interval, timeout, retries, status) / delete |
 | POST | `/monitors/:id/probe` | Run one probe now |
 | GET | `/probes?monitor=&range=` | Probe history (`1h`, `6h`, `24h`, `7d`) |
 | GET | `/incidents?type=&status=&range=&q=` | Incident list |
@@ -379,11 +379,8 @@ setu/
 
 Open items from the latest audit, not yet addressed:
 
-- Editing a monitor's interval/timeout takes effect only after a server restart; intervals ≥ 60 min and < 60 s are scheduled incorrectly.
-- `PATCH /monitors/:id` does not validate values; non-UUID ids return 500.
-- Health score only decreases; `retries` / `cache_enabled` are stored but not yet used by the prober.
 - Session id is not regenerated at login; no rate limiting or security headers (helmet).
-- Opening a drift incident no longer calls the RAG service: the suggestion is generated on demand and stored, so the RAG path is not wired yet (the seam is in `services/fixSuggestions.js`).
+- The schema-fix RAG service is not called when a fix is suggested: `services/fixSuggestions.js` generates the suggestion (rules, or the diagnosis LLM) and stores it on the incident, and the call into `rag_pipeline/` is an unused seam (`services/ragPipeline.js`, currently used only for the status shown on `/llm/status`). Diagnosis still uses the in-app pgvector RAG.
 - Frontend dev dependencies (`vite`, `react-router-dom`) have published advisories — upgrade before deploying.
 - A suggested fix is advice generated from observed evidence; Setu cannot verify whether it was applied upstream — which is why the incident is closed by a human.
 

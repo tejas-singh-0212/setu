@@ -2,10 +2,8 @@
 
 const router = require('express').Router()
 const { requireAuth } = require('../middleware/auth')
-const { query, pool } = require('../lib/db')
+const { query } = require('../lib/db')
 const { toIso } = require('../lib/time')
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // GET / — { versions, audit }
 router.get('/', requireAuth, async (req, res, next) => {

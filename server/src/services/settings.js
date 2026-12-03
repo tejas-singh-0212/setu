@@ -7,8 +7,6 @@ const { query, pool } = require('../lib/db')
 const DEFAULTS = {
   latencyThresholdMs: 1000,
   consecutiveSlow: 3,
-  requireApproval: true,
-  dryRunDefault: true,
   probeIntervalDefault: 60,
   ragEnabled: true,
 }
@@ -21,8 +19,10 @@ const WRITABLE = {
   ragEnabled: (v) => typeof v === 'boolean',
 }
 
-// Safety keys that stay locked ON for the demo (C6) — never writable.
-const LOCKED = ['requireApproval', 'dryRunDefault']
+// Nothing is locked any more: the recovery-era keys (requireApproval,
+// dryRunDefault, maxRecoveryPerHour) described a flow that no longer exists.
+// Kept as an empty list so the API response shape stays stable.
+const LOCKED = []
 
 // AuditLog.entity_id is a NOT NULL uuid; settings have no row id, so use the nil uuid.
 const SETTINGS_ENTITY_ID = '00000000-0000-0000-0000-000000000000'

@@ -14,7 +14,7 @@ async function getNumberSetting(key, fallback, userId) {
 async function createIncidentIfNotExists(monitorId, type, severity, title, probableCause) {
   const existing = await query(
     `SELECT id FROM incident WHERE monitor_id = $1 AND type = $2
-       AND status NOT IN ('resolved', 'failed') LIMIT 1`,
+       AND status <> 'resolved' LIMIT 1`,
     [monitorId, type]
   )
   if (existing.rows.length) return null

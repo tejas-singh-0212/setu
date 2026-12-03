@@ -2,11 +2,13 @@
 
 const dns = require('dns').promises
 const net = require('net')
-const { Pool } = require('pg')
 const { query, execute } = require('../lib/db')
 const settingsSvc = require('./settings')
 
 const { isPrivateIp } = require('../lib/netGuard')
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isUuid = (v) => typeof v === 'string' && UUID.test(v)
 
 // ---------- SSRF guard: monitor URLs must be public http(s) targets ----------
 // First line of defence at creation (clear 400 for the user). Probes enforce
@@ -54,6 +56,46 @@ async function assertPublicUrl(rawUrl) {
   return u.toString()
 }
 
+// ---------- Field validation ----------
+// Bad input must be a 400, never a 500 from pg. The limits match what the
+// scheduler and the prober can actually honour (services/probeLogic.js).
+
+const LIMITS = {
+  intervalSec: { min: 10, max: 86400 },
+  timeoutMs: { min: 500, max: 60000 },
+  retries: { min: 0, max: 5 },
+}
+
+function intInRange(label, value, { min, max }) {
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw badRequest(`${label} must be an integer between ${min} and ${max}`)
+  }
+  return n
+}
+
+function validName(value) {
+  if (typeof value !== 'string' || !value.trim()) throw badRequest('name must be a non-empty string')
+  return value.trim().slice(0, 255)
+}
+
+function validStatus(value) {
+  if (value !== 'active' && value !== 'paused') throw badRequest('status must be "active" or "paused"')
+  return value
+}
+
+// Editable columns and the validator each one goes through.
+const EDITABLE = {
+  name: validName,
+  interval_sec: (v) => intInRange('intervalSec', v, LIMITS.intervalSec),
+  timeout_ms: (v) => intInRange('timeoutMs', v, LIMITS.timeoutMs),
+  retries: (v) => intInRange('retries', v, LIMITS.retries),
+  status: validStatus,
+}
+
+// The API speaks camelCase; the table speaks snake_case. Accept both.
+const ALIASES = { intervalSec: 'interval_sec', timeoutMs: 'timeout_ms' }
+
 async function listFor(userId) {
   const result = await query(
     `SELECT m.*,
@@ -70,7 +112,7 @@ async function listFor(userId) {
      ) avg10 ON true
      LEFT JOIN LATERAL (
        SELECT COUNT(*)::int AS open_incidents FROM incident
-       WHERE monitor_id = m.id AND status NOT IN ('resolved', 'failed')
+       WHERE monitor_id = m.id AND status <> 'resolved'
      ) li ON true
      WHERE m.user_id = $1
      ORDER BY m.created_at, m.name`,
@@ -80,10 +122,10 @@ async function listFor(userId) {
 }
 
 async function create(userId, data) {
-  // Validation — bad input must be a 400, not a 500 from pg
-  if (!data || typeof data.name !== 'string' || !data.name.trim()) {
-    throw badRequest('Name is required')
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw badRequest('Body must be a JSON object')
   }
+  const name = validName(data.name)
   const type = data.type || 'website'
   if (!['website', 'api'].includes(type)) throw badRequest('type must be "website" or "api"')
   const method = String(data.method || 'GET').toUpperCase()
@@ -95,45 +137,56 @@ async function create(userId, data) {
   }
   const url = await assertPublicUrl(data.url) // SSRF guard
 
+  // Validate everything the caller supplied before any database work, so a bad
+  // request fails fast and never depends on the database being reachable.
+  const intervalGiven = data.intervalSec !== undefined && data.intervalSec !== null
+  const intervalSec = intervalGiven ? intInRange('intervalSec', data.intervalSec, LIMITS.intervalSec) : null
+  const timeoutMs =
+    data.timeoutMs === undefined || data.timeoutMs === null
+      ? 5000
+      : intInRange('timeoutMs', data.timeoutMs, LIMITS.timeoutMs)
+  const retries =
+    data.retries === undefined || data.retries === null
+      ? 0
+      : intInRange('retries', data.retries, LIMITS.retries)
+  const status = data.status === undefined ? 'active' : validStatus(data.status)
+
   // New monitors default to the user's Settings → Telemetry → probe interval
-  const defaultInterval = Number(await settingsSvc.getSetting('probeIntervalDefault', userId)) || 60
-  const defaultData = {
-    interval_sec: data.intervalSec || defaultInterval || 60,
-    timeout_ms: data.timeoutMs || 5000,
-    retries: data.retries ?? 0,
-    cache_enabled: data.cacheEnabled ?? false,
-    status: data.status === 'paused' ? 'paused' : 'active',
-    health_score: 100,
+  let resolvedInterval = intervalSec
+  if (resolvedInterval === null) {
+    const defaultInterval = Number(await settingsSvc.getSetting('probeIntervalDefault', userId)) || 60
+    resolvedInterval = intInRange('intervalSec', defaultInterval, LIMITS.intervalSec)
   }
 
   const result = await execute(
-    `INSERT INTO monitor (user_id, name, type, url, method, interval_sec, timeout_ms, retries, cache_enabled, status, health_score)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
-    [
-      userId,
-      data.name.trim(),
-      type,
-      url,
-      method,
-      defaultData.interval_sec,
-      defaultData.timeout_ms,
-      defaultData.retries,
-      defaultData.cache_enabled,
-      defaultData.status,
-      defaultData.health_score,
-    ]
+    `INSERT INTO monitor (user_id, name, type, url, method, interval_sec, timeout_ms, retries, status, health_score)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 100) RETURNING *`,
+    [userId, name, type, url, method, resolvedInterval, timeoutMs, retries, status]
   )
   return result.rows[0]
 }
 
+// update(id, data, userId) → updated row, or null when the monitor is not this
+// user's (the route turns null into 404). Invalid input throws a 400.
 async function update(id, data, userId) {
-  // Only allow editing certain fields
-  const allowed = ['name', 'interval_sec', 'timeout_ms', 'retries', 'cache_enabled', 'status']
-  const updateData = {}
-  for (const key of allowed) {
-    if (key in data) updateData[key] = data[key]
+  // A non-UUID id must not reach pg (it would be a 500, not a 404).
+  if (!isUuid(id)) return null
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw badRequest('Body must be a JSON object')
   }
-  if (Object.keys(updateData).length === 0) return null
+
+  const updateData = {}
+  for (const [key, value] of Object.entries(data)) {
+    const column = ALIASES[key] || key
+    if (!(column in EDITABLE)) {
+      // Silent no-ops are worse than an error: the caller thinks it changed something.
+      throw badRequest(`${key} is not an editable field (name, intervalSec, timeoutMs, retries, status)`)
+    }
+    updateData[column] = EDITABLE[column](value)
+  }
+  if (Object.keys(updateData).length === 0) {
+    throw badRequest('No editable fields provided (name, intervalSec, timeoutMs, retries, status)')
+  }
 
   // Build dynamic update query — id and user_id bind at the END, each its own index
   const setCols = Object.keys(updateData).map((key, idx) => `${key} = $${idx + 1}`).join(', ')
@@ -146,20 +199,22 @@ async function update(id, data, userId) {
     `UPDATE monitor SET ${setCols} WHERE id = $${idIdx} AND user_id = $${userIdIdx} RETURNING *`,
     values
   )
-  return result.rows[0]
+  return result.rows[0] || null
 }
 
 async function deleteMon(id, userId) {
+  if (!isUuid(id)) return null
   const result = await query(
     'DELETE FROM monitor WHERE id = $1 AND user_id = $2 RETURNING *',
     [id, userId]
   )
-  return result.rows[0]
+  return result.rows[0] || null
 }
 
 async function getById(id, userId) {
+  if (!isUuid(id)) return null
   const result = await query('SELECT * FROM monitor WHERE id = $1 AND user_id = $2', [id, userId])
-  return result.rows[0]
+  return result.rows[0] || null
 }
 
-module.exports = { listFor, create, update, delete: deleteMon, getById, assertPublicUrl }
+module.exports = { listFor, create, update, delete: deleteMon, getById, assertPublicUrl, LIMITS, isUuid }

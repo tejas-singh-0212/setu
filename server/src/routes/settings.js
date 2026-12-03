@@ -14,7 +14,7 @@ router.get('/', requireAuth, async (req, res, next) => {
   } catch (e) { next(e) }
 })
 
-// PUT / — whitelisted keys only; requireApproval / dryRunDefault are locked ON.
+// PUT / — whitelisted keys only; anything else is a 400.
 router.put('/', requireAuth, async (req, res, next) => {
   try {
     const { errors } = settings.validate(req.body)

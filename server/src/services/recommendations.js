@@ -18,7 +18,6 @@ function toDto(r, monitorName) {
     source: r.source,
     status: r.status,
     createdAt: toIso(r.created_at),
-    llmBadge: true,
   }
 }
 
@@ -33,7 +32,7 @@ async function buildFor(userId) {
   const drift = await query(
     `SELECT i.title, i.probable_cause, m.id AS monitor_id, m.name
      FROM incident i JOIN monitor m ON m.id = i.monitor_id
-     WHERE m.user_id = $1 AND i.type = 'drift' AND i.status NOT IN ('resolved', 'failed')
+     WHERE m.user_id = $1 AND i.type = 'drift' AND i.status <> 'resolved'
      ORDER BY i.opened_at DESC LIMIT 1`,
     [userId]
   )
@@ -41,7 +40,7 @@ async function buildFor(userId) {
     const d = drift.rows[0]
     push({
       monitorId: d.monitor_id,
-      title: `Apply schema fix for ${d.name}`,
+      title: `Remap drifted fields for ${d.name}`,
       why: d.probable_cause || d.title,
       action: { kind: 'transform', fix: 'remap drifted fields' },
       source: 'rag',
@@ -52,7 +51,7 @@ async function buildFor(userId) {
   const lat = await query(
     `SELECT i.title, i.probable_cause, m.id AS monitor_id, m.name
      FROM incident i JOIN monitor m ON m.id = i.monitor_id
-     WHERE m.user_id = $1 AND i.type = 'latency' AND i.status NOT IN ('resolved', 'failed')
+     WHERE m.user_id = $1 AND i.type = 'latency' AND i.status <> 'resolved'
      ORDER BY i.opened_at DESC LIMIT 1`,
     [userId]
   )
@@ -97,17 +96,17 @@ async function buildFor(userId) {
      WHERE m.user_id = $1 AND m.type = 'website'
        AND NOT EXISTS (
          SELECT 1 FROM incident i
-         WHERE i.monitor_id = m.id AND i.status NOT IN ('resolved', 'failed')
+         WHERE i.monitor_id = m.id AND i.status <> 'resolved'
        )
      LIMIT 1`,
     [userId]
   )
   if (site.rows[0]) {
     push({
-      monitorId: null,
-      title: 'Extend website probe interval to 2 minutes',
+      monitorId: site.rows[0].id,
+      title: `Extend probe interval for ${site.rows[0].name} to 2 minutes`,
       why: '0 anomalies on website monitors in 7 days; cuts noise',
-      action: { kind: 'interval', minutes: 120 },
+      action: { kind: 'interval', intervalSec: 120 },
       source: 'telemetry',
     })
   }

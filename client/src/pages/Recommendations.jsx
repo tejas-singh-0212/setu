@@ -10,13 +10,15 @@ import { formatDate } from '../lib/time'
 
 const SOURCE_LABEL = { telemetry: 'Telemetry', rag: 'RAG knowledge', dependency: 'Dependencies', llm: 'LLM review' }
 
+const fmtInterval = (sec) =>
+  sec >= 60 ? (sec % 60 === 0 ? `${sec / 60} min` : `${Math.floor(sec / 60)} min ${sec % 60}s`) : `${sec}s`
+
 function actionLabel(action) {
   switch (action?.kind) {
-    case 'retry': return `Set retries → ${action.retries ?? 2} (exponential backoff)`
-    case 'timeout': return `Set timeout → ${action.timeoutMs ?? 10000}ms`
-    case 'cache': return 'Enable response cache'
+    case 'retry': return `Set probe retries → ${action.retries ?? 2} (exponential backoff)`
+    case 'timeout': return `Set probe timeout → ${action.timeoutMs ?? 10000}ms`
     case 'transform': return `Remap fields · ${action.fix || 'schema remap'}`
-    case 'interval': return `Set probe interval → ${action.minutes ?? 2} min`
+    case 'interval': return `Set probe interval → ${fmtInterval(action.intervalSec ?? 120)}`
     case 'ssl_renew': return 'Create certificate renewal reminder'
     default: return 'Review'
   }
@@ -104,7 +106,8 @@ export default function Recommendations() {
             <article key={rec.id} className="card flex flex-col">
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex gap-2 flex-wrap">
-                  <Pill variant="ai">LLM + RAG</Pill>
+                  {/* The source, not a blanket "LLM + RAG": cards are derived from
+                      the account's own telemetry, incidents and dependency checks. */}
                   <Pill variant="neutral">{SOURCE_LABEL[rec.source] || rec.source}</Pill>
                 </div>
                 <span className="text-xs text-slate-400 whitespace-nowrap">
@@ -151,7 +154,7 @@ export default function Recommendations() {
       )}
 
       <footer className="mt-8 text-sm text-slate-500">
-        Next recommendation run in 6h · last run produced {rows.length} item{rows.length === 1 ? '' : 's'}
+        Cards are derived from your own monitors, incidents and dependency checks · {rows.length} item{rows.length === 1 ? '' : 's'}
       </footer>
 
     </AppLayout>

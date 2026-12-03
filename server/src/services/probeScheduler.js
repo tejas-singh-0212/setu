@@ -1,65 +1,114 @@
-// Probe Scheduler — node-cron per monitor interval + scheduled hooks (C2)
-// Monitors added while running are picked up by a 60s refresh; hooks are
-// awaited so rejections are logged instead of crashing the process.
+// Probe scheduler — one timer per active monitor + scheduled hooks (C2).
+//
+// Timers, not cron: a monitor's interval is stored in seconds, and a 30-second
+// probe has to run every 30 seconds — which a 5-field cron expression cannot
+// express (its smallest unit is a minute).
+//
+// Every tick re-reads the monitor row, so edits to the URL, timeout or retries
+// apply from the next probe on. A changed interval is noticed by the refresh
+// loop and the timer is rebuilt, so nothing needs a server restart.
 
-const NodeCron = require('node-cron')
 const fs = require('fs')
 const path = require('path')
 const { pool } = require('../lib/db')
+const { normalizeIntervalSec } = require('./probeLogic')
 
-let monitorTasks = [] // current cron tasks, replaced on refresh
+const REFRESH_MS = 30000 // pick up new / paused / re-timed monitors within 30s
 
-function scheduleMonitor(monitor) {
-  const intervalSec = monitor.interval_sec || 60
-  // node-cron's 5-field expression has MINUTES as field 1 — interval_sec must
-  // be converted, otherwise `*/60` means "minute 0 of every hour".
-  const intervalMin = Math.max(1, Math.round(intervalSec / 60))
-  const cronExpr = intervalMin <= 59
-    ? `*/${intervalMin} * * * *`
-    : `0 */${Math.min(23, Math.max(1, Math.round(intervalMin / 60)))} * * * *`
-  const task = NodeCron.schedule(cronExpr, async () => {
-    try {
-      const { runProbe } = require('./probes')
-      await runProbe(monitor)
-      console.log(`Probe ran for monitor ${monitor.name || monitor.id}`)
-    } catch (e) {
-      console.error(`Error in scheduled probe for ${monitor.id}:`, e)
-    }
-  })
-  console.log(`Cron job started for monitor ${monitor.name || monitor.id}: ${cronExpr}`)
-  return task
+// monitorId → { intervalSec, timer, running }
+const tasks = new Map()
+
+function stopTask(monitorId) {
+  const entry = tasks.get(monitorId)
+  if (!entry) return
+  clearInterval(entry.timer)
+  tasks.delete(monitorId)
 }
 
-async function refreshMonitors() {
+async function runOnce(monitorId) {
+  const entry = tasks.get(monitorId)
+  // Never let a slow probe pile up behind itself.
+  if (!entry || entry.running) return
+  entry.running = true
   try {
-    const result = await pool.query(
-      `SELECT * FROM monitor WHERE status = 'active' ORDER BY created_at`
+    // Fresh row: the monitor may have been edited, paused or deleted since the
+    // timer was created.
+    const { rows } = await pool.query(
+      `SELECT * FROM monitor WHERE id = $1 AND status = 'active'`,
+      [monitorId]
     )
-    const seen = new Set(result.rows.map((r) => r.id))
-    // Stop tasks for removed/paused monitors
-    monitorTasks = monitorTasks.filter((t) => {
-      if (!seen.has(t.monitorId)) {
-        try { t.task.stop() } catch (e) { /* already stopped */ }
-        return false
-      }
-      return true
-    })
-    const scheduled = new Set(monitorTasks.map((t) => t.monitorId))
-    for (const monitor of result.rows) {
-      if (scheduled.has(monitor.id)) continue
-      monitorTasks.push({ monitorId: monitor.id, task: scheduleMonitor(monitor) })
+    if (!rows.length) {
+      stopTask(monitorId)
+      return
     }
+    const { runProbe } = require('./probes')
+    await runProbe(rows[0])
   } catch (e) {
-    console.error('Failed to refresh monitor cron jobs:', e.message)
+    console.error(`Scheduled probe failed for monitor ${monitorId}:`, e.message)
+  } finally {
+    // Only clear the flag if this is still the live entry — a reschedule may
+    // already have replaced it.
+    const current = tasks.get(monitorId)
+    if (current === entry) current.running = false
   }
 }
 
-function init(server, poolInstance) {
-  const usePool = poolInstance || pool
-  void usePool
+function startTask(monitor) {
+  stopTask(monitor.id) // never leave an orphaned timer behind
+  const intervalSec = normalizeIntervalSec(monitor.interval_sec)
+  const entry = { intervalSec, timer: null, running: false }
+  tasks.set(monitor.id, entry)
+  entry.timer = setInterval(() => {
+    runOnce(monitor.id)
+  }, intervalSec * 1000)
+  console.log(`Probe timer started for ${monitor.name || monitor.id}: every ${intervalSec}s`)
+  // Probe once straight away so a restart does not leave the monitor blind for
+  // a whole interval.
+  runOnce(monitor.id)
+}
 
+async function doRefresh() {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, name, interval_sec FROM monitor WHERE status = 'active' ORDER BY created_at`
+    )
+    const seen = new Set()
+    for (const monitor of rows) {
+      seen.add(monitor.id)
+      const entry = tasks.get(monitor.id)
+      if (!entry) {
+        startTask(monitor)
+      } else if (entry.intervalSec !== normalizeIntervalSec(monitor.interval_sec)) {
+        // Interval edited — rebuild the timer instead of waiting for a restart.
+        startTask(monitor)
+      }
+    }
+    for (const id of [...tasks.keys()]) {
+      if (!seen.has(id)) stopTask(id) // paused or deleted
+    }
+  } catch (e) {
+    console.error('Failed to refresh monitor timers:', e.message)
+  }
+}
+
+// One refresh at a time: the interval and the route handlers can both ask.
+let refreshing = null
+function refreshMonitors() {
+  if (!refreshing) {
+    refreshing = doRefresh().finally(() => {
+      refreshing = null
+    })
+  }
+  return refreshing
+}
+
+function stopAll() {
+  for (const id of [...tasks.keys()]) stopTask(id)
+}
+
+function init() {
   refreshMonitors()
-  setInterval(refreshMonitors, 60000) // pick up new/paused monitors within a minute
+  setInterval(refreshMonitors, REFRESH_MS)
 
   // Load scheduled hooks
   const hooksDir = path.join(__dirname, '../hooks/scheduled')
@@ -82,4 +131,4 @@ function init(server, poolInstance) {
   }
 }
 
-module.exports = { init }
+module.exports = { init, refresh: refreshMonitors, stopAll }
