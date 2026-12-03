@@ -6,7 +6,7 @@
 const passport = require('passport')
 const GoogleStrategy = require('passport-google-oauth20').Strategy
 const GitHubStrategy = require('passport-github2').Strategy
-const { v4: uuidv4 } = require('uuid')
+const { randomUUID } = require('crypto')
 const { pool } = require('../lib/db')
 
 const DEMO_EMAIL = 'sarah.chen@example.com'
@@ -50,7 +50,7 @@ async function demoUser() {
   const inserted = await pool.query(
     `INSERT INTO "User" (id, email, name, avatar_url, provider, provider_id, created_at)
      VALUES ($1, $2, 'Sarah Chen', NULL, 'google', 'demo', NOW()) RETURNING *`,
-    [uuidv4(), DEMO_EMAIL]
+    [randomUUID(), DEMO_EMAIL]
   )
   return inserted.rows[0]
 }
