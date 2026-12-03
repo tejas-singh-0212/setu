@@ -9,12 +9,96 @@ import { formatDate } from '../lib/time'
 const fmtInterval = (s) => (s >= 60 ? (s % 60 === 0 ? `${s / 60}m` : `${Math.floor(s / 60)}m ${s % 60}s`) : `${s}s`)
 const fmtDate = (iso) => formatDate(iso)
 
+const INTERVALS = [
+  { value: 30, label: '30 seconds' },
+  { value: 60, label: '60 seconds' },
+  { value: 120, label: '2 minutes' },
+  { value: 300, label: '5 minutes' },
+]
+
+// A monitor's own probe settings. Changes take effect on the next probe —
+// there is nothing here that touches the monitored target.
+function EditMonitorModal({ monitor, onClose, onSaved }) {
+  const [form, setForm] = useState({
+    name: monitor.name,
+    intervalSec: monitor.intervalSec,
+    timeoutMs: monitor.timeoutMs,
+    retries: monitor.retries,
+  })
+  const [error, setError] = useState(null)
+  const [saving, setSaving] = useState(false)
+
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }))
+  const intervalOptions = INTERVALS.some((i) => i.value === Number(form.intervalSec))
+    ? INTERVALS
+    : [...INTERVALS, { value: Number(form.intervalSec), label: `${form.intervalSec} seconds` }].sort((a, b) => a.value - b.value)
+
+  const save = async () => {
+    setError(null)
+    setSaving(true)
+    try {
+      await patch(`/monitors/${monitor.id}`, {
+        name: form.name.trim(),
+        intervalSec: Number(form.intervalSec),
+        timeoutMs: Number(form.timeoutMs),
+        retries: Number(form.retries),
+      })
+      onSaved()
+    } catch (e) {
+      setError(e.message)
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      isOpen
+      onClose={onClose}
+      title={`Edit ${monitor.name}`}
+      footer={
+        <>
+          <button className="btn-secondary" onClick={onClose} disabled={saving}>Cancel</button>
+          <button className="btn-primary" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div>
+          <label htmlFor="edit-name" className="block text-sm font-medium text-slate-600 mb-1.5">Name</label>
+          <input id="edit-name" className="input-base w-full !py-2" value={form.name} onChange={(e) => set({ name: e.target.value })} />
+        </div>
+        <div>
+          <label htmlFor="edit-interval" className="block text-sm font-medium text-slate-600 mb-1.5">Probe interval</label>
+          <select id="edit-interval" className="input-base w-full !py-2" value={form.intervalSec} onChange={(e) => set({ intervalSec: Number(e.target.value) })}>
+            {intervalOptions.map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
+          </select>
+          <p className="text-xs text-slate-400 mt-1">Applies from the next probe — no restart needed.</p>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="edit-timeout" className="block text-sm font-medium text-slate-600 mb-1.5">Timeout (ms)</label>
+            <input id="edit-timeout" type="number" min={500} max={60000} step={500} className="input-base w-full !py-2" value={form.timeoutMs} onChange={(e) => set({ timeoutMs: e.target.value })} />
+            <p className="text-xs text-slate-400 mt-1">500 – 60,000</p>
+          </div>
+          <div>
+            <label htmlFor="edit-retries" className="block text-sm font-medium text-slate-600 mb-1.5">Retries</label>
+            <input id="edit-retries" type="number" min={0} max={5} step={1} className="input-base w-full !py-2" value={form.retries} onChange={(e) => set({ retries: e.target.value })} />
+            <p className="text-xs text-slate-400 mt-1">0 – 5, for timeouts and 5xx</p>
+          </div>
+        </div>
+        {error && <p className="text-sm text-bad" role="alert">{error}</p>}
+      </div>
+    </Modal>
+  )
+}
+
 export default function Monitors() {
   const navigate = useNavigate()
   const [monitors, setMonitors] = useState(null)
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(null) // id of monitor being actioned
   const [toDelete, setToDelete] = useState(null)
+  const [toEdit, setToEdit] = useState(null)
 
   const load = useCallback(async () => {
     setError(null)
@@ -77,7 +161,7 @@ export default function Monitors() {
               <thead>
                 <tr>
                   <th>NAME</th><th>TYPE</th><th>URL</th><th>INTERVAL</th>
-                  <th>STATUS</th><th>HEALTH</th><th>LAST EDITED</th><th>ACTIONS</th>
+                  <th>STATUS</th><th>HEALTH</th><th>CREATED</th><th>ACTIONS</th>
                 </tr>
               </thead>
               <tbody>
@@ -86,7 +170,12 @@ export default function Monitors() {
                     <td className="font-semibold text-ink">{row.name}</td>
                     <td><Pill variant={row.type === 'api' ? 'neutral' : 'ok'}>{row.type.toUpperCase()}</Pill></td>
                     <td className="font-mono text-xs text-slate-500 max-w-[260px] truncate" title={row.url}>{row.url}</td>
-                    <td className="text-sm">{fmtInterval(row.intervalSec)}</td>
+                    <td className="text-sm">
+                      {fmtInterval(row.intervalSec)}
+                      <span className="block text-xs text-slate-400">
+                        timeout {row.timeoutMs}ms · retries {row.retries}
+                      </span>
+                    </td>
                     <td>
                       <Pill variant={row.status === 'active' ? 'ok' : 'neutral'}>
                         {row.status === 'active' ? '● Active' : '● Paused'}
@@ -104,6 +193,13 @@ export default function Monitors() {
                           onClick={() => act(row.id, () => patch(`/monitors/${row.id}`, { status: row.status === 'active' ? 'paused' : 'active' }))}
                         >
                           {row.status === 'active' ? 'Pause' : 'Resume'}
+                        </button>
+                        <button
+                          className="btn-secondary text-xs !py-1 !px-2"
+                          disabled={busy === row.id}
+                          onClick={() => setToEdit(row)}
+                        >
+                          Edit
                         </button>
                         <button
                           className="btn-secondary text-xs !py-1 !px-2"
@@ -131,6 +227,18 @@ export default function Monitors() {
             {monitors.length} of {monitors.length} monitors · {monitors.filter((m) => m.status === 'active').length} probing active
           </footer>
         </div>
+      )}
+
+      {toEdit && (
+        <EditMonitorModal
+          key={toEdit.id}
+          monitor={toEdit}
+          onClose={() => setToEdit(null)}
+          onSaved={async () => {
+            setToEdit(null)
+            await load()
+          }}
+        />
       )}
 
       <Modal

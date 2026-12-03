@@ -48,7 +48,7 @@ export default function Onboarding() {
     <div className="min-h-screen grid lg:grid-cols-2 bg-cream" data-page="onboarding">
       {/* Left brand panel */}
       <div className="hidden lg:flex flex-col justify-between p-12 bg-brand text-white">
-        <img src="/logo.svg" alt="Setu — self-healing API integration" className="w-28 h-28 rounded-2xl shadow-lg shadow-ink/20" />
+        <img src="/logo.svg" alt="Setu" className="w-28 h-28 rounded-2xl shadow-lg shadow-ink/20" />
         <div>
           <h2 className="text-3xl xl:text-4xl font-bold tracking-tight leading-tight max-w-sm">Watch it before your users do.</h2>
           <p className="mt-3 text-white/80 max-w-sm">

@@ -4,7 +4,7 @@
 // contract snapshots are reference material only.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AppLayout, Pill, Skeleton, ErrorState } from '../components'
+import { AppLayout, Pill, Skeleton, ErrorState, StatCard } from '../components'
 import { get } from '../lib/api'
 import { formatTime } from '../lib/time'
 
@@ -33,7 +33,6 @@ function downloadFile(name, content, type) {
 // ---------- Fix-suggestion coverage ----------
 // Setu proposes fixes but cannot execute them, so there is no success rate to
 // chart. What is measurable: how many incidents came with a suggested fix.
-
 function CoverageCard({ coverage }) {
   const pct = coverage?.coverage ?? 0
   const total = coverage?.incidents ?? 0
@@ -69,10 +68,183 @@ function CoverageCard({ coverage }) {
   )
 }
 
+// ---------- Section B: Reports ----------
+
+function csvCell(value) {
+  const s = value === null || value === undefined ? '' : String(value)
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+function exportCsv(history, range) {
+  const header = [
+    'Opened', 'Closed', 'Monitor', 'Type', 'Severity', 'Status', 'Title',
+    'Diagnosis', 'Suggested fix', 'Fix source', 'Duration (minutes)',
+  ]
+  const rows = history.map((h) => [
+    h.openedAt, h.closedAt, h.monitorName, h.type, h.severity, h.status, h.title,
+    h.diagnosis, h.suggestedFix?.title, h.suggestedFix?.source, h.durationMinutes,
+  ])
+  const csv = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\n')
+  downloadFile(`setu-incidents-${range}.csv`, csv, 'text/csv')
+}
+
+function ReportsPanel() {
+  const [range, setRange] = useState('7d')
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+
+  const load = useCallback(async () => {
+    setError(null)
+    try {
+      setData(await get(`/reports?range=${range}`))
+    } catch (e) {
+      setError(e)
+    }
+  }, [range])
+
+  useEffect(() => { load() }, [load])
+
+  const stats = data?.stats
+  const history = data?.history || []
+  const pending = stats ? stats.incidents - stats.resolved : 0
+
+  return (
+    <section className="space-y-6" aria-labelledby="reports-title">
+      <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+        <div>
+          <p className="text-xs font-bold tracking-widest text-muted uppercase">Reporting / Incidents</p>
+          <h1 id="reports-title" className="text-2xl font-bold tracking-tight text-ink mt-1">History &amp; Reports</h1>
+          <p className="text-sm text-muted mt-1">
+            Every incident in the window, whether a fix was suggested, and whether a human has closed it.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex bg-surface border border-slate-200 rounded-lg p-1" role="group" aria-label="Report range">
+            {REPORT_RANGES.map((r) => (
+              <button
+                key={r}
+                type="button"
+                aria-pressed={r === range}
+                onClick={() => setRange(r)}
+                className={`px-3 py-1 text-sm rounded-md ${r === range ? 'font-semibold bg-brand text-white' : 'font-medium text-muted hover:text-ink'}`}
+              >
+                {r}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="btn-secondary !py-2 !px-3 text-xs disabled:opacity-50"
+            disabled={!history.length}
+            onClick={() => exportCsv(history, range)}
+          >
+            ↓ Export report (CSV)
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="card"><ErrorState onRetry={load} /></div>
+      ) : !data ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} type="card" />)}</div>
+          <Skeleton type="card" />
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard label={`INCIDENTS (${range.toUpperCase()})`} value={stats.incidents}>
+              {stats.withSuggestion} with a suggested fix
+            </StatCard>
+            <StatCard label="PENDING" value={pending}>
+              <span className={pending ? 'text-warn font-medium' : 'text-ok'}>
+                {pending ? 'Awaiting a human' : 'None outstanding'}
+              </span>
+            </StatCard>
+            <StatCard label="RESOLVED" value={stats.resolved}>
+              <span className="text-ok">Closed by a human</span>
+            </StatCard>
+            <StatCard label="MTTR" value={fmtMinutes(stats.mttrMinutes)}>
+              Mean time to resolve
+            </StatCard>
+          </div>
+
+          <div className="card">
+            <h2 className="text-lg font-bold text-ink">Suggested-fix coverage</h2>
+            <p className="text-sm text-muted mt-1 mb-5">
+              Share of incidents that came with a tentative fix. There is no success rate to show — nothing is executed.
+            </p>
+            <CoverageCard coverage={data.coverage} />
+          </div>
+
+          <div className="card !p-0 overflow-hidden">
+            <div className="flex items-center justify-between gap-3 p-5 border-b border-slate-200">
+              <div>
+                <h2 className="text-lg font-bold text-ink">Incident history</h2>
+                <p className="text-xs text-muted mt-1">Newest first · {history.length} incident{history.length === 1 ? '' : 's'}</p>
+              </div>
+            </div>
+            {history.length === 0 ? (
+              <p className="text-sm text-muted p-8 text-center">No incidents in the last {range}.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="table-base !border-0">
+                  <thead>
+                    <tr>
+                      <th scope="col">OPENED</th>
+                      <th scope="col">MONITOR</th>
+                      <th scope="col">TYPE</th>
+                      <th scope="col">STATUS</th>
+                      <th scope="col">DIAGNOSIS</th>
+                      <th scope="col">SUGGESTED FIX</th>
+                      <th scope="col">DURATION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="text-sm">
+                    {history.map((h) => (
+                      <tr key={h.id}>
+                        <td className="whitespace-nowrap">{fmtDate(h.openedAt)}</td>
+                        <td className="font-semibold text-ink">{h.monitorName}</td>
+                        <td><Pill variant={TYPE_PILL[h.type] || 'neutral'}>{h.type}</Pill></td>
+                        <td>
+                          <Pill variant={h.status === 'resolved' ? 'ok' : 'warn'}>
+                            {h.status === 'resolved' ? 'resolved' : 'pending'}
+                          </Pill>
+                        </td>
+                        <td className="max-w-[320px] text-muted">{h.diagnosis || '—'}</td>
+                        <td className="max-w-[260px]">
+                          {h.suggestedFix ? (
+                            <>
+                              <span className="text-ink">{h.suggestedFix.title}</span>
+                              <span className="text-xs text-muted"> · {h.suggestedFix.source === 'llm' ? 'LLM' : 'rules'}</span>
+                            </>
+                          ) : (
+                            <span className="text-muted">—</span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap">{fmtMinutes(h.durationMinutes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
 // ---------- Section A: Schema history (read-only) ----------
 
+// A contract snapshot is "expected" (the baseline Setu compares against),
+// "detected" (an observed contract that differs from the baseline) or
+// "superseded" (a former baseline). Nothing is approved — Setu does not own
+// the upstream contract.
 const EVENT = {
-  expected: { label: 'Approved & Live', variant: 'ok' },
+  expected: { label: 'Baseline', variant: 'ok' },
+  detected: { label: 'Detected', variant: 'bad' },
   superseded: { label: 'Superseded', variant: 'warn' },
 }
 
@@ -134,6 +306,7 @@ function SchemaHistory({ data }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {versions.map((v) => {
             const live = v.status === 'expected'
+            const pill = EVENT[v.status] || { label: v.status, variant: 'neutral' }
             return (
               <button
                 key={v.id}
@@ -144,7 +317,7 @@ function SchemaHistory({ data }) {
               >
                 <div className="flex items-center justify-between mb-4">
                   <span className="text-xl font-bold text-ink">{v.version}</span>
-                  <Pill variant={live ? 'ok' : 'warn'}>{live ? 'LIVE NOW' : 'Superseded'}</Pill>
+                  <Pill variant={pill.variant}>{pill.label}</Pill>
                 </div>
                 <p className="text-xs text-muted">{fmtDate(v.createdAt)}</p>
                 <div className="border-t border-slate-200 mt-4 pt-3 space-y-2 text-xs">

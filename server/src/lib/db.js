@@ -1,7 +1,6 @@
 // Database connection using pg (PostgreSQL client)
 const { Pool } = require('pg')
 
-const isProduction = process.env.NODE_ENV === 'production'
 const connectionString = process.env.DATABASE_URL
 
 if (!connectionString) {
@@ -49,5 +48,3 @@ async function execute(text, params) {
 }
 
 module.exports = { query, execute, pool }
-
-module.exports.pool = pool

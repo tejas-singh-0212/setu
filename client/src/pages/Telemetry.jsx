@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, StatCard, Pill, Skeleton, ErrorState, EmptyState } from '../components'
-import { get } from '../lib/api'
+import { get, patch } from '../lib/api'
 import { formatTime, parseTime } from '../lib/time'
 
 const RANGES = ['1h', '6h', '24h', '7d']
@@ -157,6 +157,8 @@ export default function Telemetry() {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [expanded, setExpanded] = useState(null)
+  const [applying, setApplying] = useState(null) // remedy key being applied
+  const [notice, setNotice] = useState(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -205,27 +207,61 @@ export default function Telemetry() {
 
   const { stats, curve, alert, slowCalls, threshold } = data
   const hasProbes = stats.total > 0
-  const timeout = alertMonitor?.timeout_ms ?? 5000
+
+  // Remedies A and B change Setu's own probe settings — a real capability, and
+  // the only thing on this page that writes anything. Remedy C is the stored
+  // suggestion on the open latency incident: advice for the owning team.
+  const target = alertMonitor || data.monitors.find((m) => m.id === monitorId) || null
+  const timeoutNow = target?.timeoutMs ?? 5000
+  const timeoutNext = Math.min(60000, timeoutNow * 2)
+  const retriesNow = target?.retries ?? 0
+  const retriesNext = Math.max(3, retriesNow)
+
+  const applyRemedy = async (remedy) => {
+    if (!target || applying) return
+    setApplying(remedy.key)
+    setNotice(null)
+    try {
+      await patch(`/monitors/${target.id}`, remedy.patch)
+      setNotice(remedy.done)
+      await load()
+    } catch (e) {
+      setNotice(e.message)
+    } finally {
+      setApplying(null)
+    }
+  }
+
   const remedies = [
     {
-      key: 'A', kind: 'timeout', title: 'Increase Client Timeout',
-      summary: `Timeout: ${timeout.toLocaleString()}ms → ${(timeout * 2).toLocaleString()}ms`,
-      payload: { timeoutMs: timeout * 2 },
-      body: 'Give slow upstream calls more headroom before the client aborts, preventing premature timeouts.',
-      cta: 'Configure Timeout',
+      key: 'A',
+      title: 'Increase Probe Timeout',
+      summary: timeoutNow >= 60000
+        ? `Timeout: ${timeoutNow.toLocaleString()}ms (maximum)`
+        : `Timeout: ${timeoutNow.toLocaleString()}ms → ${timeoutNext.toLocaleString()}ms`,
+      body: "Give slow upstream calls more headroom before Setu's probe gives up. Changes Setu's probe only — nothing upstream.",
+      cta: 'Double probe timeout',
+      patch: { timeoutMs: timeoutNext },
+      done: `Probe timeout for ${target?.name} is now ${timeoutNext.toLocaleString()}ms.`,
+      satisfied: timeoutNow >= 60000,
     },
     {
-      key: 'B', kind: 'retry', title: 'Add Retry with Exponential Backoff',
-      summary: '3 retries · jittered 200ms',
-      payload: { retries: 3, backoff: 'exponential', jitterMs: 200 },
-      body: "Automatically retry transient slow or failed calls with growing, jittered delays so bursts don't overload the upstream.",
-      cta: 'Configure Retry Policy',
+      key: 'B',
+      title: 'Retry Transient Failures',
+      summary: retriesNow >= 3
+        ? `Retries: ${retriesNow} (exponential backoff)`
+        : `Retries: ${retriesNow} → ${retriesNext} (exponential backoff)`,
+      body: 'Retry timeouts and 5xx responses with exponential backoff before recording a failed probe.',
+      cta: 'Enable probe retries',
+      patch: { retries: retriesNext },
+      done: `${target?.name} now retries transient failures up to ${retriesNext} times.`,
+      satisfied: retriesNow >= 3,
     },
     {
-      key: 'C', kind: 'cache', title: 'Cache Idempotent Responses',
-      summary: 'Cache TTL: 120s',
-      payload: { cacheEnabled: true, ttlSec: 120 },
-      body: 'Serve repeated idempotent GET responses from cache, removing the slow upstream from the hot path.',
+      key: 'C',
+      title: 'Review the Suggested Fix',
+      summary: alert.incidentId ? 'Stored on the open latency incident' : 'No open latency incident',
+      body: 'The tentative fix Setu generated for this incident — a starting point for the team that owns the upstream.',
       recommended: true,
     },
   ]
@@ -343,6 +379,7 @@ export default function Telemetry() {
         )}
 
         {/* 5. Remedies */}
+        {notice && <p className="text-sm text-brand" role="status">{notice}</p>}
         <section aria-label="Suggested remedies" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {remedies.map((r) => (
             <article key={r.key} className={`card flex flex-col ${r.recommended ? 'border-ai/40 ring-1 ring-ai/20' : ''}`}>
@@ -370,7 +407,21 @@ export default function Telemetry() {
                   </p>
                 </>
               ) : (
-                <button type="button" className="btn-secondary mt-5" onClick={() => navigate('/settings')}>{r.cta}</button>
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary mt-5 disabled:opacity-50"
+                    disabled={!target || r.satisfied || applying === r.key}
+                    onClick={() => applyRemedy(r)}
+                  >
+                    {applying === r.key ? 'Applying…' : r.satisfied ? 'Already applied' : r.cta}
+                  </button>
+                  <p className="text-xs text-muted mt-2">
+                    {target
+                      ? `Applies to ${target.name} — Setu's probe only.`
+                      : 'Pick a monitor above, or wait for an alert, to change a probe.'}
+                  </p>
+                </>
               )}
             </article>
           ))}
@@ -381,11 +432,11 @@ export default function Telemetry() {
           <div className="flex flex-wrap items-center justify-between gap-3 p-5 border-b border-slate-200">
             <div className="flex items-center gap-3">
               <h2 id="log-title" className="text-lg font-semibold text-ink">Slow-Call Log</h2>
-              <Pill variant="neutral">Last 50 calls &gt; 800ms</Pill>
+              <Pill variant="neutral">Last 50 calls &gt; {fmtMs(threshold)}</Pill>
             </div>
           </div>
           {slowCalls.length === 0 ? (
-            <p className="text-sm text-muted p-6 text-center">No calls slower than 800ms in the last {range}.</p>
+            <p className="text-sm text-muted p-6 text-center">No calls slower than {fmtMs(threshold)} in the last {range}.</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="table-base !border-0">

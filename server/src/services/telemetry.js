@@ -11,7 +11,6 @@ const RANGES = {
   '7d': 7 * 24 * 60 * 60 * 1000,
 }
 const CURVE_BUCKETS = 24
-const SLOW_CALL_MS = 800
 const SLOW_CALL_LIMIT = 50
 
 // ---------- Pure helpers ----------
@@ -72,12 +71,21 @@ function round2(n) {
   return Math.round(n * 100) / 100
 }
 
+function positiveInt(value, fallback) {
+  const n = Number(value)
+  return Number.isInteger(n) && n > 0 ? n : fallback
+}
+
 // ---------- Loader ----------
 
 async function load({ range = '24h', monitorId = null, userId = null } = {}) {
   const settings = await getAll(userId)
-  const thresholdMs = Number(settings.latencyThresholdMs)
-  const consecutiveTrigger = Number(settings.consecutiveSlow)
+  // The account's own latency threshold drives every number on this page: the
+  // breach count, the curve's degraded zone, the alert and the slow-call log.
+  // (A row written outside the API could hold a non-number; fall back to the
+  // documented default rather than sending NaN to Postgres.)
+  const thresholdMs = positiveInt(settings.latencyThresholdMs, 1000)
+  const consecutiveTrigger = positiveInt(settings.consecutiveSlow, 3)
 
   const toMs = Date.now()
   const fromMs = toMs - RANGES[range]
@@ -94,13 +102,13 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
     query(
       `SELECT p.id, p.at, p.latency_ms, p.status_code, p.ok, p.error, m.id AS monitor_id, m.name AS monitor_name, m.url
        FROM probe p JOIN monitor m ON m.id = p.monitor_id
-       WHERE m.user_id = $1 AND p.at >= $2 AND p.latency_ms > ${SLOW_CALL_MS}
+       WHERE m.user_id = $1 AND p.at >= $2 AND p.latency_ms > ${monitorId ? '$4' : '$3'}
          ${monitorId ? 'AND p.monitor_id = $3' : ''}
        ORDER BY p.at DESC LIMIT ${SLOW_CALL_LIMIT}`,
-      monitorId ? [userId, from, monitorId] : [userId, from]
+      monitorId ? [userId, from, monitorId, thresholdMs] : [userId, from, thresholdMs]
     ),
     query(
-      `SELECT id, name, type, url, timeout_ms, retries, cache_enabled FROM monitor
+      `SELECT id, name, type, url, interval_sec, timeout_ms, retries FROM monitor
        WHERE user_id = $1 ORDER BY created_at, name`,
       [userId]
     ),
@@ -137,7 +145,7 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
   if (alertMonitor) {
     const inc = await query(
       `SELECT id FROM incident WHERE monitor_id = $1 AND type = 'latency'
-       AND status NOT IN ('resolved', 'failed') ORDER BY opened_at DESC LIMIT 1`,
+       AND status <> 'resolved' ORDER BY opened_at DESC LIMIT 1`,
       [alertMonitor.id]
     )
     incidentId = inc.rows[0]?.id || null
@@ -170,7 +178,16 @@ async function load({ range = '24h', monitorId = null, userId = null } = {}) {
       url: alertMonitor?.url || null,
       incidentId,
     },
-    monitors: monitorsRes.rows,
+    // Same camelCase shape every other endpoint returns.
+    monitors: monitorsRes.rows.map((m) => ({
+      id: m.id,
+      name: m.name,
+      type: m.type,
+      url: m.url,
+      intervalSec: m.interval_sec,
+      timeoutMs: m.timeout_ms,
+      retries: m.retries,
+    })),
   }
 }
 

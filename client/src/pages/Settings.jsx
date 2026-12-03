@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { AppLayout, Pill, Skeleton, ErrorState } from '../components'
-import { get } from '../lib/api'
+import { get, put } from '../lib/api'
 
 const TABS = [
   { key: 'general', label: 'General' },
@@ -20,32 +20,6 @@ const INTERVALS = [
   { value: 120, label: '2 min' },
   { value: 300, label: '5 min' },
 ]
-
-// MOCK — shown only until Part 2's GET /api/llm/status exists. Remove at API parity.
-const LLM_FALLBACK = {
-  model: 'Llama 3.3 70B (Groq free tier)',
-  provider: 'Llama via free inference API',
-  endpoint: 'Set by server environment',
-  healthy: null,
-  embeddings: null,
-}
-
-// lib/api.js has no PUT helper (owned by Part 1), so Settings sends its own.
-async function put(path, body) {
-  const res = await fetch(path, {
-    method: 'PUT',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const e = new Error(json.error || `Request failed (${res.status})`)
-    e.status = res.status
-    throw e
-  }
-  return json
-}
 
 function Toggle({ checked, onChange, label, disabled }) {
   return (
@@ -134,7 +108,8 @@ export default function Settings() {
       setLlm(await get('/api/llm/status'))
       setLlmLive(true)
     } catch {
-      setLlm(LLM_FALLBACK)
+      // Status endpoint unreachable: say so rather than showing a made-up model.
+      setLlm(null)
       setLlmLive(false)
     }
   }, [])
@@ -185,7 +160,8 @@ export default function Settings() {
 
   const provider = user?.provider === 'github' ? 'GitHub' : 'Google'
   const initials = (user?.name || user?.email || '?').split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase()
-  const embeddings = llm?.embeddings ?? llm?.ragIndexCount ?? llm?.embeddingCount ?? null
+  const embeddings = llm?.embeddings ?? llm?.ragCount ?? null
+  const llmLabel = llm?.provider || llm?.model || 'Central OSS model'
 
   return (
     <AppLayout dataPage="settings">
@@ -253,7 +229,18 @@ export default function Settings() {
             subtitle="Central OSS model used for diagnosis narratives and maintenance recommendations."
             badge={<Pill variant="ai">LLM + RAG</Pill>}
           >
-            {/* Model & endpoint intentionally hidden from end users */}
+            {/* The endpoint and key stay hidden; the label is all a user needs. */}
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4 mb-3">
+              <div>
+                <p className="text-sm font-semibold text-ink">Diagnosis model</p>
+                <p className="text-xs text-muted mt-1">
+                  {llmLive ? `${llmLabel} · endpoint set by the administrator` : 'Status unavailable'}
+                </p>
+              </div>
+              <Pill variant={llmLive && llm?.configured ? 'ok' : 'neutral'}>
+                {llmLive ? (llm?.configured ? '● Configured' : '○ Not configured') : '○ Unknown'}
+              </Pill>
+            </div>
             <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-4">
               <div>
                 <p className="text-sm font-semibold text-ink">Use past incidents &amp; fixes as RAG context</p>
@@ -263,7 +250,11 @@ export default function Settings() {
               </div>
               <Toggle checked={!!draft.ragEnabled} onChange={toggleRag} disabled={ragSaving} label="Use RAG context" />
             </div>
-            {!llmLive && <p className="text-xs text-muted mt-3">Live model status will appear once the LLM status service is online.</p>}
+            {!llmLive && (
+              <p className="text-xs text-muted mt-3" role="status">
+                The LLM status endpoint could not be reached. Diagnosis keeps working — it falls back to rules.
+              </p>
+            )}
           </Card>
         )}
 

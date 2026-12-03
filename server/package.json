@@ -1,13 +1,13 @@
 {
   "name": "setu-server",
   "version": "1.0.0",
-  "description": "Setu backend \u2014 Express + PostgreSQL (pgvector) + Passport OAuth",
+  "description": "Setu backend — Express + PostgreSQL (pgvector) + Passport OAuth",
   "type": "commonjs",
   "scripts": {
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "seed": "node scripts/seed.js",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "dependencies": {
     "connect-pg-simple": "^9.0.0",
@@ -15,7 +15,6 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-session": "^1.18.0",
-    "node-cron": "^4.6.0",
     "passport": "^0.7.0",
     "passport-github2": "^0.1.12",
     "passport-google-oauth20": "^2.0.0",

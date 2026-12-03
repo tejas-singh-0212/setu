@@ -9,7 +9,9 @@ import { get, post } from '../lib/api'
 import { formatTime, timeValue } from '../lib/time'
 
 const TYPE_VARIANT = { drift: 'bad', latency: 'warn', error: 'bad', dependency: 'warn' }
-const STATUS_VARIANT = { open: 'bad', pending: 'warn', diagnosing: 'warn', resolved: 'ok', failed: 'bad' }
+// The lifecycle is open → diagnosing → resolved. There is no "recovering" and
+// no "failed": Setu never executes a fix, so an incident cannot be in recovery.
+const STATUS_VARIANT = { open: 'bad', diagnosing: 'warn', resolved: 'ok' }
 const SEVERITY_VARIANT = { high: 'bad', medium: 'warn', low: 'neutral' }
 const fmtTime = (iso) =>
   formatTime(iso, '—', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -44,7 +46,9 @@ function Timeline({ events }) {
           <p className="text-xs text-slate-500">
             {e.kind === 'suggested'
               ? `Tentative fix generated (${e.payload?.source === 'llm' ? 'LLM' : 'rules'}) — not applied`
-              : e.actor ? `by ${e.actor === 'system' ? 'Setu' : e.actor}` : ''}
+              : e.kind === 'note' && e.payload?.message
+                ? e.payload.message
+                : e.actor ? `by ${e.actor === 'system' ? 'Setu' : e.actor}` : ''}
           </p>
         </li>
       ))}
@@ -256,9 +260,9 @@ export default function Incidents() {
           Status
           <select className="input-base rounded-lg border border-slate-300 py-1.5 px-2 text-sm" value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="all">All</option>
-            <option value="pending">Pending</option>
+            <option value="open">Open</option>
+            <option value="diagnosing">Diagnosing</option>
             <option value="resolved">Resolved</option>
-            <option value="failed">Failed</option>
           </select>
         </label>
       </div>
@@ -302,9 +306,7 @@ export default function Incidents() {
                         <td><Pill variant={SEVERITY_VARIANT[inc.severity] || 'neutral'}>{inc.severity}</Pill></td>
                         <td className="text-sm text-slate-600 max-w-[280px]">{inc.probableCause || '—'}</td>
                         <td>
-                          <Pill variant={STATUS_VARIANT[inc.status] || 'neutral'}>
-                            {inc.status === 'resolved' ? 'resolved' : inc.status === 'failed' ? 'failed' : 'pending'}
-                          </Pill>
+                          <Pill variant={STATUS_VARIANT[inc.status] || 'neutral'}>{inc.status}</Pill>
                         </td>
                         <td className="text-sm text-slate-600">{inc.hasSuggestion ? 'Yes' : '—'}</td>
                         <td>

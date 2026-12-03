@@ -321,25 +321,36 @@ def test_normalizes_uppercase_uuid_user_id(monkeypatch):
     assert received["user_id"] == "00000000-0000-0000-0000-0000000000ab"
 
 
-def test_synthetic_fixtures_disabled_by_default(monkeypatch):
+def test_synthetic_fixtures_on_by_default_in_dev_and_env_opts_out(monkeypatch):
+    """Dev default is ON (the shipped seed is synthetic) and the env var wins.
+
+    Matches README / .env.example / start-rag.sh: RAG_ALLOW_SYNTHETIC_FIXTURES
+    is ON by default outside production. A request may opt out, but it can
+    never turn fixtures on when the environment forbids them.
+    """
     received = {}
 
     def fake_retrieve_fixes(**kwargs):
+        received.clear()
         received.update(kwargs)
         return []
 
     monkeypatch.setattr(api, "retrieve_fixes", fake_retrieve_fixes)
 
-    response = client.post(
+    dev_default = client.post(ENDPOINT, headers=HEADERS, json=REQUEST_BODY)
+    assert dev_default.status_code == 200
+    assert received["include_synthetic"] is True
+
+    monkeypatch.setenv("RAG_ALLOW_SYNTHETIC_FIXTURES", "false")
+    env_opted_out = client.post(
         ENDPOINT,
         headers=HEADERS,
         json={**REQUEST_BODY, "allow_synthetic_fixtures": True},
     )
-
-    assert response.status_code == 200
+    assert env_opted_out.status_code == 200
     assert received["include_synthetic"] is False
-    assert response.json()["contains_synthetic_evidence"] is False
-    assert response.json()["evidence_origin"] == "none"
+    assert env_opted_out.json()["contains_synthetic_evidence"] is False
+    assert env_opted_out.json()["evidence_origin"] == "none"
 
 
 def test_synthetic_fixtures_allowed_only_in_non_prod_when_enabled(monkeypatch):

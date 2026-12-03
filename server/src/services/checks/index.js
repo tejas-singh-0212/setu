@@ -35,7 +35,7 @@ async function ensureSslIncident(monitor, daysLeft) {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`ssl-incident:${monitor.id}`])
     const open = await client.query(
       `SELECT id FROM incident
-       WHERE monitor_id = $1 AND type = 'dependency' AND status NOT IN ('resolved', 'failed')
+       WHERE monitor_id = $1 AND type = 'dependency' AND status <> 'resolved'
        LIMIT 1`,
       [monitor.id]
     )

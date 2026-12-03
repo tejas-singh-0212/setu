@@ -2,7 +2,7 @@
 
 > Paste this whole file into any AI agent before asking it to build anything.
 >
-> **⚠️ AMENDMENT (architecture revision).** Setu does **not** have access to the codebase or design of the APIs it monitors, so it cannot apply, verify or roll back a fix — and no screen may say otherwise. Recovery actions, the approval gate, post-checks, `RecoveryAction`, `MappingFix` and schema rollback are **removed**; read every "recovery" line below as *"suggested fix, stored on the incident, advisory only"*. The binding contract is §9 of this file.
+> **⚠️ AMENDMENT (architecture revision).** Setu does **not** have access to the codebase or design of the APIs it monitors, so it cannot apply, verify or roll back a fix — and no screen may say otherwise. Recovery actions, the approval gate, post-checks, `RecoveryAction`, `MappingFix` and schema rollback are **removed**; the sections below describe the advisory model (a suggested fix, stored on the incident, never executed). The binding contract is §9 of this file.
 
 ---
 
@@ -32,12 +32,12 @@ Setu is a **central web platform that automates website & API maintenance** not 
 - **Monitor** — a registered target (type `website` or `api`)
 - **Probe** — one scheduled check of a monitor (status, latency, schema, ssl/dns fields)
 - **Health score** — 0–100 composite per monitor
-- **Incident** — a detected problem with lifecycle: open → diagnosing → recovering → resolved/failed
+- **Incident** — a detected problem with lifecycle: open → diagnosing → resolved (a human closes it; there is no "recovering" and no "failed")
 - **Diagnosis** — probable root cause (rules + LLM + RAG context)
 - **Suggested fix** — a tentative remedy attached to an incident (`field_mapping`, `schema_update`, `retry`, `timeout`, `cache`, `interval`, `manual`), addressed to the team that owns the upstream
 - **Resolution** — a human marks the incident resolved (or reopens it) once the upstream fix lands
 - **No write path** — no execution, no approval gate, no post-check, no rollback
-- **Recommendation** — suggested maintenance with evidence, Apply/Dismiss
+- **Recommendation** — suggested maintenance with evidence; **Mark as read** (acknowledge) or **Dismiss** — nothing is executed
 - **RAG** — central: embeddings of incidents/fixes/knowledge in **pgvector**, retrieved into LLM prompts
 - **LLM** — **central OSS model** (Llama/Qwen) via free inference API — *not* BYOK
 
@@ -61,7 +61,7 @@ Setu is a **central web platform that automates website & API maintenance** not 
 | Auth | **Google + GitHub OAuth** (Passport.js), sessions stored in Postgres — no passwords |
 | LLM | **OSS model (Llama/Qwen) via free inference API** (Groq / Cerebras / HuggingFace) — endpoint configured centrally in server env, not by users |
 | RAG | Embeddings (free API or local MiniLM) → **pgvector** in the same Postgres |
-| Scheduler | `node-cron` probe scheduler inside the Express server |
+| Scheduler | Per-monitor probe timers inside the Express server (any interval from 10 s to 24 h; edits apply without a restart) |
 | Demo target | **REST Countries API** `https://restcountries.com/v3.1/all?fields=...` + sample websites |
 
 Repo: `setup-db.sql` (schema + seed, single source of truth) · `server/` (Express + pg) · `client/` (Vite React) · `frontend/` (v1 HTML reference only).
@@ -147,27 +147,28 @@ Every screen except Login/Add Monitor includes the shell.
 
 ### 5.4 Monitors — `monitors`
 - H1 **"Monitors"** · sub "Registered websites & REST APIs" · primary **"+ Add Monitor"** → `onboarding`
-- Table: NAME · TYPE · URL (mono) · INTERVAL · STATUS · HEALTH · last edited · actions (pause/edit/delete — visual)
+- Table: NAME · TYPE · URL (mono) · INTERVAL (with timeout + retries) · STATUS · HEALTH · CREATED · ACTIONS (probe now / pause / edit / delete). Edit opens a modal for name, interval (30 s – 24 h), timeout and retries; changes apply without a restart.
 - Rows = same 4 canonical monitors; footer "4 of 4 monitors · all probing active"
 
 ### 5.5 Incidents — `incidents`
 - H1 **"Incidents"** · filters: Last 7 days · Type: All · Status: All · search
-- Table: TIME · MONITOR · TYPE chip (drift/latency/error/dependency) · SEVERITY · PROBABLE CAUSE · STATUS (open/diagnosing/recovering/resolved) · ACTION
+- Table: TIME · MONITOR · TYPE chip (drift/latency/error/dependency) · SEVERITY · PROBABLE CAUSE · STATUS (open/diagnosing/resolved) · ACTION
 - Canonical rows:
   1. Today 14:22 · REST Countries API · **Drift** (red) · High · "Upstream renamed `capital` field" · Open · **Review →** → `diff`
-  2. Today 11:18 · JSONPlaceholder · **Latency** (amber) · Med · "3 consecutive calls >1,000ms" · Recovering · **Open →** → `telemetry`
+  2. Today 11:18 · JSONPlaceholder · **Latency** (amber) · Med · "3 consecutive calls >1,000ms" · Diagnosing · **Open →** → `telemetry`
   3. Yesterday · Wikipedia · **Dependency** (amber) · Low · "SSL cert expires in 12 days" · Open · **Open →** → `dependencies`
   4. Yesterday · Open-Meteo Site · **Error** (red) · Med · "5xx burst (7 requests/5min)" · Resolved · **View →** → `history`
 - Non-drift rows expand inline (no navigation): timeline (detected → diagnosis → suggested fix → resolved) + **Diagnosis** panel + **Suggested fix** (generate/regenerate) + Mark resolved / Reopen
 
-### 5.6 Diff & Approval (drift incident detail) — `diff`
-- Everything from v1 diff screen (guardrail banner, badges, AST side-by-side diff, AI proposal card with RAG badge, confirm overlay, bottom bar) — **plus two new panels:**
+### 5.6 Diff & Diagnosis (drift incident detail) — `diff/:incidentId`
+- The v1 diff screen (guardrail banner, badges, side-by-side contract diff, suggested-fix card with a RAG badge when the diagnosis used retrieved incidents) — **plus two new panels:**
 - **Probable Root Cause** card (violet AI badge): "Upstream renamed `capital` → `capital_city` and removed `flag`; `population` type changed number→string. Correlated with: provider changelog not published; 420 req/min affected. Confidence 94% (RAG: 8 similar past incidents)."
 - **Suggested fix** (read-only card): the stored suggestion for this incident — kind, title, summary, field mappings, steps, confidence, source (LLM/RAG/Rules) — with a note that Setu cannot apply it
+- There is nothing to confirm or approve on this screen: no confirm overlay, no bottom action bar. The diff rows come from the change list recorded on the incident (name-similarity pairing is only a fallback for older incidents).
 - Canonical diff data = v1 spec (expected v3.2-style contract vs detected v4.0-style) with `capital/capital_city` naming now (rename the fields from v1 Stripe story to REST Countries: `capital → capital_city`, removed `flag`, type-changed `population`)
 
 ### 5.7 Telemetry — `telemetry`
-- v1 Latency screen, retitled **"Telemetry & Performance"**; keeps: P50/P99/SLA/error cards, 24h curve with threshold, Active Alert + 3 remedy cards (Configure Timeout/Retry → `settings`, the recommended one opens the incident to read its suggested fix), slow-call log
+- v1 Latency screen, retitled **"Telemetry & Performance"**; keeps: P50/P99/SLA/error cards, 24h curve with threshold, Active Alert + 3 remedy cards (raise the monitor's timeout / raise its probe retries — both PATCH that monitor; the third opens the incident's suggested fix), slow-call log. Every number uses the account's own `latencyThresholdMs`.
 - Data: JSONPlaceholder incident (1,480ms, threshold 1,000ms) as in v1
 
 ### 5.8 Dependencies — `dependencies`
@@ -178,24 +179,24 @@ Every screen except Login/Add Monitor includes the shell.
 
 ### 5.9 Recommendations — `recommendations`
 - H1 **"Maintenance Recommendations"** · sub "Generated from telemetry, incidents and RAG knowledge base"
-- Cards (each: violet "LLM + RAG" badge, title, **Why** (evidence), suggested action, buttons **Mark as read** (acknowledge) · **Dismiss**):
-  1. **"Add retry with exponential backoff to JSONPlaceholder monitor"** — Why: 12 slow calls this week; 3 recovered by retry in similar past incidents (RAG ×5) · Apply
-  2. **"Bake `capital_city` remap into the transform permanently"** — Why: 2nd drift this month on the same field · Apply
-  3. **"Extend website probe interval to 2 minutes"** — Why: 0 anomalies on website monitors in 7 days; cuts noise · Apply
-  4. **"Renew SSL certificate for restcountries.com"** — Why: expires in 12 days (from `dependencies`) · Dismiss/Apply
-- Footer: "Next recommendation run in 6h · last run produced 4 items"
+- Cards (each: source badge, title, **Why** (evidence), suggested action, buttons **Mark as read** (acknowledge) · **Dismiss** — acknowledging only records that a human read the card):
+  1. **"Add retry with exponential backoff to JSONPlaceholder monitor"** — Why: repeated slow calls above the latency threshold · Mark as read / Dismiss
+  2. **"Remap drifted fields for REST Countries API"** — Why: an open drift incident on this monitor · Mark as read / Dismiss
+  3. **"Extend probe interval for Open-Meteo Site to 2 minutes"** — Why: 0 anomalies on website monitors in 7 days; cuts noise · Mark as read / Dismiss
+  4. **"Renew SSL certificate for restcountries.com"** — Why: expires in 12 days (from `dependencies`) · Mark as read / Dismiss
+- No fixed schedule and no footer countdown: the cards are derived from the account's own monitors, incidents and dependency checks each time the page loads.
 
 ### 5.10 History & Reports — `history`
 - **Section A:** Contract Evolution Ribbon (version cards), snapshot table, Snapshot Inspector — all **read-only**, no rollback
 - **Section B — new Reports panel** (top or tab):
-  - Stat cards: INCIDENTS (7d) `14` · AUTO-RECOVERED `11` · MANUAL APPROVALS `3` · MTTR `4.2m`
+  - Stat cards: INCIDENTS (range) · PENDING (awaiting a human) · RESOLVED (closed by a human) · MTTR (mean time to resolve). No "auto-recovered" and no "manual approvals" — nothing is executed or approved.
   - **Suggested-fix coverage**: share of incidents in the range that carry a suggested fix (there is no success rate — nothing is executed)
   - Incident history table: date · monitor · type · status (pending/resolved) · diagnosis · suggested fix · duration
   - Buttons: **Export report (CSV)** (visual) · range chips 7d/30d/90d
 
 ### 5.11 Settings — `settings`
 - Tabs: **General** (profile: name, email, avatar from OAuth · session "Signed in with Google") · **LLM & RAG** · **Telemetry Rules** · **Safety** · **Danger Zone**
-- **LLM & RAG card** (no user API key!): status card — Model `Llama 3.370B (Groq free tier)` ● healthy · Endpoint (read-only, set by server env) · RAG context toggle ON · "RAG index: 1,420 embeddings (pgvector)" · admin note "Endpoint configured by administrator"
+- **LLM & RAG card** (no user API key!): status card — Diagnosis model (read-only, set by server env) with a ● Configured / ○ Not configured / ○ Unknown pill and a note when the endpoint is unreachable · RAG context toggle ON · "RAG index: N embeddings (pgvector)" · admin note "Endpoint configured by administrator"
 - **Scope & Safety card (read-only):** no writes upstream · suggestions are advisory · no rollback · humans resolve incidents
 - **Telemetry Rules:** latency threshold slider 1,000ms · consecutive slow calls `3` · probe interval default · schema inspection inline
 - **Danger Zone:** Clear incident history & RAG index (red outline) — no link needed
