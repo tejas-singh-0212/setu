@@ -35,7 +35,10 @@ function createPool({ max, queryTimeoutMs, connectionTimeoutMs }) {
     connectionString,
     max,
     idleTimeoutMillis: 30000,
-    // Fail fast instead of queueing for ever when every connection is busy.
+    // A cold serverless instance opens several connections at once, each one a
+    // TLS handshake and an authentication round trip to a database that may be
+    // on the other side of the planet. Waiting is cheaper than failing: the
+    // request that gives up here shows the user an error page.
     connectionTimeoutMillis: connectionTimeoutMs,
     // Client-side ceiling for one statement: after this long the caller gets
     // "Query read timeout" instead of waiting on a lock or a slow far side.
@@ -57,8 +60,8 @@ function createPool({ max, queryTimeoutMs, connectionTimeoutMs }) {
 
 const pool = createPool({
   max: intFromEnv('DB_POOL_MAX', 10),
-  queryTimeoutMs: intFromEnv('DB_QUERY_TIMEOUT_MS', 10000),
-  connectionTimeoutMs: intFromEnv('DB_CONNECT_TIMEOUT_MS', 5000),
+  queryTimeoutMs: intFromEnv('DB_QUERY_TIMEOUT_MS', 15000),
+  connectionTimeoutMs: intFromEnv('DB_CONNECT_TIMEOUT_MS', 10000),
 })
 
 const backgroundPool = createPool({
@@ -67,12 +70,32 @@ const backgroundPool = createPool({
   connectionTimeoutMs: intFromEnv('DB_BACKGROUND_CONNECT_TIMEOUT_MS', 10000),
 })
 
+// One statement on a checked-out client.
+//
+// When a statement passes query_timeout, pg gives up on the client side but
+// the server keeps running it — and a connection waiting on a lock can sit
+// there for minutes. Handing that connection to the next request would make
+// every later query on it queue behind the stuck one, so a timed-out
+// connection is destroyed and the pool opens a fresh one.
+async function run(p, text, params) {
+  const client = await p.connect()
+  let timedOut = false
+  try {
+    return await client.query(text, params)
+  } catch (e) {
+    timedOut = e?.message === 'Query read timeout'
+    throw e
+  } finally {
+    client.release(timedOut ? new Error('dropped after a query timeout') : undefined)
+  }
+}
+
 // query: read one statement. execute: write one statement. Both are the same
 // call now that a single statement needs no explicit transaction; the two
 // names stay so call sites still say what they mean.
 const helpers = (p) => ({
-  query: (text, params) => p.query(text, params),
-  execute: (text, params) => p.query(text, params),
+  query: (text, params) => run(p, text, params),
+  execute: (text, params) => run(p, text, params),
 })
 
 module.exports = {
