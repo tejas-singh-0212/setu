@@ -6,7 +6,7 @@ import { clearSessionCheck } from './session'
 
 // A request that never answers must not leave the page spinning until the
 // proxy gives up. Abort it and say what happened.
-const TIMEOUT_MS = 15000
+const TIMEOUT_MS = 30000
 // One retry for reads, after a short pause.
 const RETRY_DELAY_MS = 600
 

@@ -26,6 +26,18 @@ const REFRESH_MS = 30000 // pick up new / paused / re-timed monitors within 30s
 // Two keeps every monitor fresh and the instance calm.
 const MAX_CONCURRENT_PROBES = 2
 
+// A serverless instance is cold exactly when someone has just opened the app:
+// the requests that woke it are opening their own database connections, and
+// every probe fired at boot competes with them for the same pooler. So on
+// Vercel the first probe of each monitor waits a few seconds, staggered, and
+// the scheduled hooks run their first sweep a minute later instead of at boot.
+const IS_SERVERLESS = Boolean(process.env.VERCEL)
+const COLD_START_WINDOW_MS = 30000
+const FIRST_PROBE_MIN_MS = 8000
+const FIRST_PROBE_JITTER_MS = 12000
+const BOOT_HOOK_DELAY_MS = 60000
+const bootedAt = Date.now()
+
 // monitorId → { intervalSec, timer }
 const tasks = new Map()
 // Monitors with a probe in flight. Kept apart from `tasks` on purpose: a
@@ -59,6 +71,7 @@ function stopTask(monitorId) {
   const entry = tasks.get(monitorId)
   if (!entry) return
   clearInterval(entry.timer)
+  if (entry.first) clearTimeout(entry.first)
   tasks.delete(monitorId)
 }
 
@@ -98,7 +111,7 @@ function startTask(monitor) {
   const alreadyRunning = inFlight.has(monitor.id)
   stopTask(monitor.id) // never leave an orphaned timer behind
   const intervalSec = normalizeIntervalSec(monitor.interval_sec)
-  const entry = { intervalSec, timer: null }
+  const entry = { intervalSec, timer: null, first: null }
   tasks.set(monitor.id, entry)
   entry.timer = setInterval(() => {
     runOnce(monitor.id)
@@ -107,7 +120,15 @@ function startTask(monitor) {
   // Probe once straight away so a restart — or a new interval — does not leave
   // the monitor blind for a whole interval. Skipped when one is already in
   // flight: that probe is the "now" run, and a second one would race it.
-  if (!alreadyRunning) runOnce(monitor.id)
+  if (alreadyRunning) return
+  if (!IS_SERVERLESS || Date.now() - bootedAt > COLD_START_WINDOW_MS) {
+    runOnce(monitor.id)
+    return
+  }
+  entry.first = setTimeout(() => {
+    entry.first = null
+    runOnce(monitor.id)
+  }, FIRST_PROBE_MIN_MS + Math.floor(Math.random() * FIRST_PROBE_JITTER_MS))
 }
 
 async function doRefresh() {
@@ -173,7 +194,14 @@ function init() {
           .catch((e) => console.error(`Scheduled hook "${hook.name}" failed:`, e))
       }
       hookTimers.push(setInterval(tick, intervalMs))
-      tick() // run once at boot so checks exist without waiting a full interval
+      if (IS_SERVERLESS) {
+        // Not at boot: every cold instance would repeat the whole sweep at the
+        // moment someone is trying to load a page. One minute later, if the
+        // instance is still alive, it runs as usual.
+        hookTimers.push(setTimeout(tick, BOOT_HOOK_DELAY_MS + Math.floor(Math.random() * 15000)))
+      } else {
+        tick() // run once at boot so checks exist without waiting a full interval
+      }
       console.log(`Scheduled hook "${hook.name}" started: ${intervalMs}ms interval`)
     }
   } catch (e) {
